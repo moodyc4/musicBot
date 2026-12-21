@@ -85,6 +85,19 @@ function runYtDlp(args: string[]): Promise<string> {
 	});
 }
 
+export function ytDlpRuntimeArgs(): string[] {
+	return ["--js-runtimes", process.env.YTDLP_JS_RUNTIME?.trim() || "deno"];
+}
+
+export function mediaAuthenticationArgs(): string[] {
+	const args: string[] = [];
+	const cookies = process.env.YTDLP_COOKIES?.trim();
+	if (cookies) args.push("--cookies", cookies);
+	const browser = process.env.YTDLP_COOKIES_FROM_BROWSER?.trim();
+	if (browser) args.push("--cookies-from-browser", browser);
+	return args;
+}
+
 /** Resolve a URL or search phrase into tracks without downloading media. */
 export async function resolveTracks(request: string): Promise<Track[]> {
 	const normalizedRequest = request.trim();
@@ -97,6 +110,8 @@ export async function resolveTracks(request: string): Promise<Track[]> {
 		"--flat-playlist",
 		"--default-search",
 		"ytsearch1",
+		...ytDlpRuntimeArgs(),
+		...mediaAuthenticationArgs(),
 		"--",
 		normalizedRequest,
 	]);
@@ -128,6 +143,8 @@ export async function resolveStreamUrl(trackUrl: string): Promise<string> {
 		"--no-playlist",
 		"--format",
 		"bestaudio/best",
+		...ytDlpRuntimeArgs(),
+		...mediaAuthenticationArgs(),
 		"--",
 		trackUrl,
 	]);

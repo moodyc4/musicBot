@@ -12,7 +12,7 @@ import {
 	type VoiceConnection,
 	type AudioPlayer,
 } from "@discordjs/voice";
-import { resolveStreamUrl } from "./media.js";
+import { mediaAuthenticationArgs, ytDlpRuntimeArgs } from "./media.js";
 import type { Track } from "./media.js";
 import { GuildQueues, type QueuedTrack } from "./queue.js";
 import { logger } from "./logger.js";
@@ -37,6 +37,7 @@ interface GuildPlaybackSession {
 	stopped: boolean;
 	skipRequested: boolean;
 	ffmpeg?: ChildProcess;
+	ytDlp?: ChildProcess;
 }
 
 export class PlaybackManager {
@@ -86,8 +87,7 @@ export class PlaybackManager {
 		});
 
 		session.player.on(AudioPlayerStatus.Idle, () => {
-			session.ffmpeg?.kill("SIGTERM");
-			session.ffmpeg = undefined;
+			this.terminatePipeline(session);
 			session.currentTrack = undefined;
 			if (!session.stopped) void this.playNext(guildId);
 		});
@@ -131,51 +131,86 @@ export class PlaybackManager {
 			let track = this.queues.dequeue(guildId);
 			while (track && !session.stopped && this.sessions.get(guildId) === session) {
 				const candidate = track;
-				try {
-					const streamUrl = await resolveStreamUrl(candidate.url);
-					if (session.stopped || this.sessions.get(guildId) !== session) return;
-					if (session.skipRequested) {
-						session.skipRequested = false;
-						track = this.queues.dequeue(guildId);
-						continue;
-					}
-
-					const ffmpegPath = process.env.FFMPEG_PATH ?? "ffmpeg";
-					const ffmpeg = spawn(ffmpegPath, [
-						"-hide_banner", "-loglevel", "error", "-i", streamUrl,
-						"-vn", "-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1",
-					], { stdio: ["ignore", "pipe", "ignore"] });
-					session.ffmpeg = ffmpeg;
-					ffmpeg.on("error", (error) => {
-						logger.error(`Unable to start FFmpeg in guild ${guildId}`, error);
-						if (session.ffmpeg === ffmpeg) session.ffmpeg = undefined;
-						if (this.sessions.get(guildId) === session && !session.stopped) {
-							session.player.stop(true);
-							void notifySafely(session.notify, (error as NodeJS.ErrnoException).code === "ENOENT"
-								? "FFmpeg isn’t installed or couldn’t be found. Install it or set FFMPEG_PATH."
-								: "FFmpeg could not start; I’ll try the next queued track.");
-						}
-					});
-					ffmpeg.on("close", (code) => {
-						if (session.ffmpeg === ffmpeg) session.ffmpeg = undefined;
-						if (code !== 0 && code !== null && this.sessions.get(guildId) === session && !session.stopped) {
-							logger.error(`FFmpeg exited with code ${code} in guild ${guildId}`);
-							session.player.stop(true);
-						}
-					});
-
-					session.currentTrack = candidate;
-					session.player.play(createAudioResource(ffmpeg.stdout!, {
-						inputType: StreamType.Raw,
-						metadata: candidate,
-					}));
-					await notifySafely(session.notify, `**Now Playing:** ${candidate.author} — [${candidate.title}](${candidate.url})`);
-					return;
-				} catch (error) {
-					logger.error(`Failed to prepare “${candidate.title}” in guild ${guildId}`, error);
-					await notifySafely(session.notify, `Could not play **${candidate.title}**; skipping to the next track.`);
+				if (session.stopped || this.sessions.get(guildId) !== session) return;
+				if (session.skipRequested) {
+					session.skipRequested = false;
 					track = this.queues.dequeue(guildId);
+					continue;
 				}
+
+				const ytDlpPath = process.env.YTDLP_PATH ?? "yt-dlp";
+				const ytDlp = spawn(ytDlpPath, [
+					"--quiet", "--no-warnings", "--no-playlist",
+					"--format", "bestaudio/best",
+					"--output", "-",
+					...ytDlpRuntimeArgs(),
+					...mediaAuthenticationArgs(),
+					"--", candidate.url,
+				], { stdio: ["ignore", "pipe", "pipe"] });
+				session.ytDlp = ytDlp;
+				let ytDlpStderr = "";
+				ytDlp.stderr?.on("data", (chunk: Buffer) => {
+					ytDlpStderr = (ytDlpStderr + chunk.toString("utf8")).slice(-8000);
+				});
+				ytDlp.on("error", (error) => {
+					logger.error(`Unable to start yt-dlp in guild ${guildId}`, error);
+					if (session.ytDlp === ytDlp) session.ytDlp = undefined;
+					session.player.stop(true);
+				});
+
+				const ffmpegPath = process.env.FFMPEG_PATH ?? "ffmpeg";
+				const ffmpeg = spawn(ffmpegPath, [
+					"-hide_banner", "-loglevel", "error",
+					"-i", "pipe:0",
+					"-vn", "-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1",
+				], { stdio: ["pipe", "pipe", "pipe"] });
+				session.ffmpeg = ffmpeg;
+				ytDlp.stdout!.pipe(ffmpeg.stdin!);
+				ytDlp.stdout!.on("error", (error: NodeJS.ErrnoException) => {
+					if (error.code !== "EPIPE") logger.error(`yt-dlp output stream error in guild ${guildId}`, error);
+				});
+				ffmpeg.stdin!.on("error", (error: NodeJS.ErrnoException) => {
+					if (error.code !== "EPIPE") logger.error(`FFmpeg input stream error in guild ${guildId}`, error);
+				});
+				let ffmpegStderr = "";
+				ffmpeg.stderr?.on("data", (chunk: Buffer) => {
+					ffmpegStderr = (ffmpegStderr + chunk.toString("utf8")).slice(-8000);
+				});
+				ffmpeg.on("error", (error) => {
+					logger.error(`Unable to start FFmpeg in guild ${guildId}`, error);
+					if (session.ffmpeg === ffmpeg) session.ffmpeg = undefined;
+					ytDlp.kill("SIGTERM");
+					if (this.sessions.get(guildId) === session && !session.stopped) {
+						session.player.stop(true);
+						void notifySafely(session.notify, (error as NodeJS.ErrnoException).code === "ENOENT"
+							? "FFmpeg isn’t installed or couldn’t be found. Install it or set FFMPEG_PATH."
+							: "FFmpeg could not start; I’ll try the next queued track.");
+					}
+				});
+				ffmpeg.on("close", (code) => {
+					if (session.ffmpeg === ffmpeg) session.ffmpeg = undefined;
+					if (code !== 0 && code !== null && this.sessions.get(guildId) === session && !session.stopped) {
+						const details = ffmpegStderr.trim().replace(/https?:\/\/[^\s]+/gi, "<redacted-stream-url>").replace(/\s+/g, " ").slice(-1200);
+						logger.error(`FFmpeg exited with code ${code} in guild ${guildId}${details ? `: ${details}` : ""}`);
+						session.player.stop(true);
+					}
+				});
+				ytDlp.on("close", (code) => {
+					if (session.ytDlp === ytDlp) session.ytDlp = undefined;
+					if (code !== 0 && code !== null && this.sessions.get(guildId) === session && !session.stopped) {
+						const details = ytDlpStderr.trim().replace(/https?:\/\/[^\s]+/gi, "<redacted-stream-url>").replace(/\s+/g, " ").slice(-1200);
+						logger.error(`yt-dlp exited with code ${code} in guild ${guildId}${details ? `: ${details}` : ""}`);
+						session.player.stop(true);
+					}
+				});
+
+				session.currentTrack = candidate;
+				session.player.play(createAudioResource(ffmpeg.stdout!, {
+					inputType: StreamType.Raw,
+					metadata: candidate,
+				}));
+				await notifySafely(session.notify, `**Now Playing:** ${candidate.author} — [${candidate.title}](${candidate.url})`);
+				return;
 			}
 		} finally {
 			session.starting = false;
@@ -199,6 +234,7 @@ export class PlaybackManager {
 		const session = this.sessions.get(guildId);
 		if (!session) return false;
 		if (session.player.state.status !== AudioPlayerStatus.Idle) {
+			this.terminatePipeline(session);
 			session.player.stop(true);
 			return true;
 		}
@@ -217,6 +253,7 @@ export class PlaybackManager {
 		const session = this.sessions.get(guildId);
 		if (!session || (session.player.state.status === AudioPlayerStatus.Idle && !session.starting)) return false;
 		session.stopped = true;
+		this.terminatePipeline(session);
 		session.player.stop(true);
 		return true;
 	}
@@ -235,6 +272,7 @@ export class PlaybackManager {
 		if (!session?.currentTrack || session.currentTrack.queueId !== queueId) return false;
 		session.stopped = false;
 		session.currentTrack = undefined;
+		this.terminatePipeline(session);
 		session.player.stop(true);
 		return true;
 	}
@@ -247,10 +285,19 @@ export class PlaybackManager {
 		const session = this.sessions.get(guildId);
 		if (!session) return false;
 		session.stopped = true;
+		this.terminatePipeline(session);
 		session.player.stop(true);
-		session.ffmpeg?.kill("SIGTERM");
 		session.connection.destroy();
 		this.sessions.delete(guildId);
 		return true;
+	}
+
+	private terminatePipeline(session: GuildPlaybackSession): void {
+		session.ytDlp?.stdout?.destroy();
+		session.ffmpeg?.stdin?.destroy();
+		session.ytDlp?.kill("SIGTERM");
+		session.ffmpeg?.kill("SIGTERM");
+		session.ytDlp = undefined;
+		session.ffmpeg = undefined;
 	}
 }

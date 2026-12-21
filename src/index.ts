@@ -246,6 +246,11 @@ process.on("unhandledRejection", (reason: unknown) => {
 });
 
 process.on("uncaughtException", (error: Error) => {
+	const errno = error as NodeJS.ErrnoException;
+	if (errno.code === "EPIPE") {
+		logger.warn("Ignored an expected broken media pipeline (EPIPE).");
+		return;
+	}
 	logger.error("Uncaught exception; shutting down", error);
 	client.destroy();
 	void logger.flush().finally(() => process.exit(1));
