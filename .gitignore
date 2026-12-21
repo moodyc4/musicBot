@@ -1,2 +1,9 @@
 # Client secret token
 secret
+.env
+secret.env
+
+# Node.js and TypeScript build output
+node_modules/
+dist/
+logs/
