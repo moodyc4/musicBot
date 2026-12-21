@@ -4,10 +4,14 @@ import {
 	Client,
 	Events,
 	GatewayIntentBits,
+	PermissionsBitField,
+	type GuildMember,
+	type VoiceBasedChannel,
 } from "discord.js";
 import { MediaRequestError, resolveTracks } from "./media.js";
 import { GuildQueues } from "./queue.js";
 import { PlaybackManager } from "./playback.js";
+import { logger } from "./logger.js";
 
 config({ path: [".env", "secret.env"] });
 
@@ -36,6 +40,17 @@ function commandErrorMessage(error: unknown): string {
 	return "The command failed unexpectedly. Please try again; the details were logged.";
 }
 
+function getMissingVoicePermissions(channel: VoiceBasedChannel, botMember: GuildMember | null | undefined): string[] {
+	if (!botMember) return ["View Channel", "Connect", "Speak"];
+	const permissions = channel.permissionsFor(botMember);
+	const requiredPermissions: [bigint, string][] = [
+		[PermissionsBitField.Flags.ViewChannel, "View Channel"],
+		[PermissionsBitField.Flags.Connect, "Connect"],
+		[PermissionsBitField.Flags.Speak, "Speak"],
+	];
+	return requiredPermissions.filter(([permission]) => !permissions?.has(permission)).map(([, label]) => label);
+}
+
 client.once(Events.ClientReady, (readyClient) => {
 	readyClient.user.setPresence({
 		activities: [{ name: "Project Zomboid", type: ActivityType.Playing }],
@@ -45,7 +60,7 @@ client.once(Events.ClientReady, (readyClient) => {
 });
 
 client.on(Events.Error, (error) => {
-	console.error("Discord client error:", error);
+	logger.error("Discord client error", error);
 });
 
 client.on(Events.MessageCreate, async (message) => {
@@ -59,11 +74,22 @@ client.on(Events.MessageCreate, async (message) => {
 		try {
 			await message.reply({ content, allowedMentions: { parse: [] } });
 		} catch (error) {
-			console.error("Could not send a command response:", error);
+			logger.error("Could not send a command response", error);
 		}
 	};
 	const voiceChannel = message.member?.voice.channel;
 	const guildId = message.guildId;
+	const botMember = message.guild?.members.me;
+	if (botMember) {
+		const sendPermission = message.channel.isThread()
+			? PermissionsBitField.Flags.SendMessagesInThreads
+			: PermissionsBitField.Flags.SendMessages;
+		const textPermissions = botMember.permissionsIn(message.channelId);
+		if (!textPermissions?.has([PermissionsBitField.Flags.ViewChannel, sendPermission])) {
+			logger.warn(`Cannot respond to '${normalizedCommand}' in channel ${message.channelId}: missing View Channel or ${message.channel.isThread() ? "Send Messages in Threads" : "Send Messages"}.`);
+			return;
+		}
+	}
 
 	try {
 		switch (normalizedCommand) {
@@ -85,6 +111,11 @@ client.on(Events.MessageCreate, async (message) => {
 				await notify("You need to be in a voice channel first.");
 				return;
 			}
+			const missingVoicePermissions = getMissingVoicePermissions(voiceChannel, botMember);
+			if (missingVoicePermissions.length > 0) {
+				await notify(`I need **${missingVoicePermissions.join("** and **")}** permission${missingVoicePermissions.length === 1 ? "" : "s"} in **${voiceChannel.name}** to play audio.`);
+				return;
+			}
 			if (request) {
 				await notify("**Processing...**");
 				const tracks = await resolveTracks(request);
@@ -104,14 +135,20 @@ client.on(Events.MessageCreate, async (message) => {
 			return;
 		}
 		case "join":
-		case "j":
+		case "j": {
 			if (!voiceChannel) {
 				await notify("You need to be in a voice channel first.");
+				return;
+			}
+			const missingVoicePermissions = getMissingVoicePermissions(voiceChannel, botMember);
+			if (missingVoicePermissions.length > 0) {
+				await notify(`I need **${missingVoicePermissions.join("** and **")}** permission${missingVoicePermissions.length === 1 ? "" : "s"} in **${voiceChannel.name}** to join.`);
 				return;
 			}
 			await playback.connect(guildId, voiceChannel.id, voiceChannel.guild.voiceAdapterCreator, notify);
 			await notify(`Joined **${voiceChannel.name}**.`);
 			return;
+		}
 		case "leave":
 			if (playback.disconnect(guildId)) await notify("Left the voice channel.");
 			else await notify("I’m not connected to a voice channel.");
@@ -166,13 +203,25 @@ client.on(Events.MessageCreate, async (message) => {
 			return;
 		}
 	} catch (error) {
-		console.error(`Command '${normalizedCommand}' failed:`, error);
+		logger.error(`Command '${normalizedCommand}' failed`, error);
 		await notify(commandErrorMessage(error));
 	}
 });
 
 client.login(token).catch((error: unknown) => {
-	console.error("Failed to log in to Discord:", error);
+	logger.error("Failed to log in to Discord", error);
 	client.destroy();
-	process.exitCode = 1;
+	void logger.flush().finally(() => {
+		process.exitCode = 1;
+	});
+});
+
+process.on("unhandledRejection", (reason: unknown) => {
+	logger.error("Unhandled promise rejection", reason);
+});
+
+process.on("uncaughtException", (error: Error) => {
+	logger.error("Uncaught exception; shutting down", error);
+	client.destroy();
+	void logger.flush().finally(() => process.exit(1));
 });

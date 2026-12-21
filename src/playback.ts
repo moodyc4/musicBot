@@ -15,6 +15,7 @@ import {
 import { resolveStreamUrl } from "./media.js";
 import type { Track } from "./media.js";
 import { GuildQueues } from "./queue.js";
+import { logger } from "./logger.js";
 
 type Notify = (message: string) => Promise<unknown>;
 
@@ -22,7 +23,7 @@ async function notifySafely(notify: Notify, message: string): Promise<void> {
 	try {
 		await notify(message);
 	} catch (error) {
-		console.error("Could not send a playback status message:", error);
+		logger.error("Could not send a playback status message", error);
 	}
 }
 
@@ -83,7 +84,7 @@ export class PlaybackManager {
 			if (!session.stopped) void this.playNext(guildId);
 		});
 		session.player.on("error", (error) => {
-			console.error(`Audio player error in guild ${guildId}:`, error);
+			logger.error(`Audio player error in guild ${guildId}`, error);
 			void notifySafely(session.notify, "Playback encountered an error; I’ll try the next queued track.");
 			session.player.stop(true);
 		});
@@ -91,7 +92,7 @@ export class PlaybackManager {
 			await this.waitUntilReady(connection);
 		} catch (error) {
 			if (this.sessions.get(guildId) === session) this.disconnect(guildId);
-			throw new Error("I couldn’t connect to that voice channel. Check my Connect and Speak permissions, then try again.", { cause: error });
+			throw new Error("I couldn’t establish a voice connection within 20 seconds. Check my View Channel, Connect, and Speak permissions (including channel overrides), then retry. If they’re correct, check Discord voice/network connectivity.", { cause: error });
 		}
 	}
 
@@ -131,7 +132,7 @@ export class PlaybackManager {
 					], { stdio: ["ignore", "pipe", "ignore"] });
 					session.ffmpeg = ffmpeg;
 					ffmpeg.on("error", (error) => {
-						console.error(`Unable to start FFmpeg in guild ${guildId}:`, error.message);
+						logger.error(`Unable to start FFmpeg in guild ${guildId}`, error);
 						if (session.ffmpeg === ffmpeg) session.ffmpeg = undefined;
 						if (this.sessions.get(guildId) === session && !session.stopped) {
 							session.player.stop(true);
@@ -143,7 +144,7 @@ export class PlaybackManager {
 					ffmpeg.on("close", (code) => {
 						if (session.ffmpeg === ffmpeg) session.ffmpeg = undefined;
 						if (code !== 0 && code !== null && this.sessions.get(guildId) === session && !session.stopped) {
-							console.error(`FFmpeg exited with code ${code} in guild ${guildId}.`);
+							logger.error(`FFmpeg exited with code ${code} in guild ${guildId}`);
 							session.player.stop(true);
 						}
 					});
@@ -156,7 +157,7 @@ export class PlaybackManager {
 					await notifySafely(session.notify, `**Now Playing:** ${candidate.author} — [${candidate.title}](${candidate.url})`);
 					return;
 				} catch (error) {
-					console.error(`Failed to prepare “${candidate.title}” in guild ${guildId}:`, error instanceof Error ? error.message : error);
+					logger.error(`Failed to prepare “${candidate.title}” in guild ${guildId}`, error);
 					await notifySafely(session.notify, `Could not play **${candidate.title}**; skipping to the next track.`);
 					track = this.queues.dequeue(guildId);
 				}
