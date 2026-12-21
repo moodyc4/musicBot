@@ -76,6 +76,14 @@ export class PlaybackManager {
 		};
 		this.sessions.set(guildId, session);
 		connection.subscribe(session.player);
+		connection.on("stateChange", (oldState, newState) => {
+			const details = "closeCode" in newState
+				? `, WebSocket close code ${newState.closeCode}`
+				: "reason" in newState
+					? `, disconnect reason ${newState.reason}`
+					: "";
+			logger.warn(`Voice connection in guild ${guildId} changed ${oldState.status} -> ${newState.status}${details}`);
+		});
 
 		session.player.on(AudioPlayerStatus.Idle, () => {
 			session.ffmpeg?.kill("SIGTERM");
@@ -91,6 +99,13 @@ export class PlaybackManager {
 		try {
 			await this.waitUntilReady(connection);
 		} catch (error) {
+			const state = connection.state;
+			const stateDetails = "closeCode" in state
+				? `Current state: ${state.status}, WebSocket close code ${state.closeCode}.`
+				: "reason" in state
+					? `Current state: ${state.status}, disconnect reason ${state.reason}.`
+					: `Current state: ${state.status}.`;
+			logger.error(`Voice connection to channel ${voiceChannelId} in guild ${guildId} did not become ready. ${stateDetails}`, error);
 			if (this.sessions.get(guildId) === session) this.disconnect(guildId);
 			throw new Error("I couldn’t establish a voice connection within 20 seconds. Check my View Channel, Connect, and Speak permissions (including channel overrides), then retry. If they’re correct, check Discord voice/network connectivity.", { cause: error });
 		}
