@@ -104,6 +104,7 @@ function supportsLibopus(ffmpegPath: string): boolean {
 
 export class PlaybackManager {
 	private readonly sessions = new Map<string, GuildPlaybackSession>();
+	private readonly changeListeners = new Set<(guildId: string) => void>();
 	private readonly ffmpegPath = process.env.FFMPEG_PATH ?? "ffmpeg";
 	private readonly useLibopus = supportsLibopus(this.ffmpegPath);
 
@@ -112,6 +113,15 @@ export class PlaybackManager {
 			const session = this.sessions.get(guildId);
 			if (session && !session.starting) this.reconcilePrefetch(session);
 		});
+	}
+
+	onChange(listener: (guildId: string) => void): () => void {
+		this.changeListeners.add(listener);
+		return () => this.changeListeners.delete(listener);
+	}
+
+	private notifyChanged(guildId: string): void {
+		for (const listener of this.changeListeners) listener(guildId);
 	}
 
 	async connect(
@@ -158,6 +168,7 @@ export class PlaybackManager {
 		session.player.on(AudioPlayerStatus.Idle, () => {
 			this.cancelActivePipeline(session);
 			session.currentTrack = undefined;
+			this.notifyChanged(guildId);
 			if (!session.stopped) void this.playNext(guildId);
 		});
 		session.player.on(AudioPlayerStatus.Playing, () => {
@@ -232,6 +243,7 @@ export class PlaybackManager {
 				session.activePipeline = pipeline;
 				pipeline.activatedAt = performance.now();
 				session.currentTrack = candidate;
+				this.notifyChanged(guildId);
 				session.player.play(createAudioResource(pipeline.buffer.toReadable(), {
 					inputType: pipeline.streamType,
 					metadata: candidate,
@@ -378,12 +390,16 @@ export class PlaybackManager {
 
 	pause(guildId: string): boolean {
 		const session = this.sessions.get(guildId);
-		return session?.player.pause() ?? false;
+		const changed = session?.player.pause() ?? false;
+		if (changed) this.notifyChanged(guildId);
+		return changed;
 	}
 
 	resume(guildId: string): boolean {
 		const session = this.sessions.get(guildId);
-		return session?.player.unpause() ?? false;
+		const changed = session?.player.unpause() ?? false;
+		if (changed) this.notifyChanged(guildId);
+		return changed;
 	}
 
 	skip(guildId: string): boolean {
@@ -392,10 +408,12 @@ export class PlaybackManager {
 		if (session.player.state.status !== AudioPlayerStatus.Idle) {
 			this.cancelActivePipeline(session);
 			session.player.stop(true);
+			this.notifyChanged(guildId);
 			return true;
 		}
 		if (session.starting) {
 			session.skipRequested = true;
+			this.notifyChanged(guildId);
 			return true;
 		}
 		if (this.queues.size(guildId) > 0) {
@@ -412,6 +430,7 @@ export class PlaybackManager {
 		this.cancelActivePipeline(session);
 		this.cancelPrefetchedPipeline(session);
 		session.player.stop(true);
+		this.notifyChanged(guildId);
 		return true;
 	}
 
@@ -431,6 +450,7 @@ export class PlaybackManager {
 		session.currentTrack = undefined;
 		this.cancelActivePipeline(session);
 		session.player.stop(true);
+		this.notifyChanged(guildId);
 		return true;
 	}
 
@@ -447,6 +467,7 @@ export class PlaybackManager {
 		session.player.stop(true);
 		session.connection.destroy();
 		this.sessions.delete(guildId);
+		this.notifyChanged(guildId);
 		return true;
 	}
 

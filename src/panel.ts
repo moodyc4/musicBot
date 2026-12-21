@@ -20,6 +20,11 @@ interface PanelRegistration {
 	messageId: string;
 }
 
+interface QueuePanelOptions {
+	expirationMs?: number;
+	refreshDebounceMs?: number;
+}
+
 interface SelectedItem {
 	kind: "current" | "pending";
 	queueId: string;
@@ -29,12 +34,82 @@ export class QueuePanelManager {
 	private readonly panels = new Map<string, PanelRegistration>();
 	private readonly pages = new Map<string, number>();
 	private readonly selections = new Map<string, SelectedItem>();
+	private readonly expirationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	private readonly refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	private readonly expirationMs: number;
+	private readonly refreshDebounceMs: number;
+	private readonly unsubscribeQueue: () => void;
+	private readonly unsubscribePlayback: () => void;
 
 	constructor(
 		private readonly queues: GuildQueues,
 		private readonly playback: PlaybackManager,
 		private readonly client: Client,
-	) {}
+		options: QueuePanelOptions = {},
+	) {
+		this.expirationMs = options.expirationMs ?? 15 * 60 * 1000;
+		this.refreshDebounceMs = options.refreshDebounceMs ?? 150;
+		this.unsubscribeQueue = queues.onChange((guildId) => this.scheduleRefresh(guildId));
+		this.unsubscribePlayback = playback.onChange((guildId) => this.scheduleRefresh(guildId));
+	}
+
+	dispose(): void {
+		this.unsubscribeQueue();
+		this.unsubscribePlayback();
+		for (const timer of this.expirationTimers.values()) clearTimeout(timer);
+		for (const timer of this.refreshTimers.values()) clearTimeout(timer);
+		this.expirationTimers.clear();
+		this.refreshTimers.clear();
+	}
+
+	private scheduleRefresh(guildId: string): void {
+		if (!this.panels.has(guildId)) return;
+		this.resetExpiration(guildId);
+		const previous = this.refreshTimers.get(guildId);
+		if (previous) clearTimeout(previous);
+		const timer = setTimeout(() => {
+			this.refreshTimers.delete(guildId);
+			void this.refresh(guildId);
+		}, this.refreshDebounceMs);
+		timer.unref?.();
+		this.refreshTimers.set(guildId, timer);
+	}
+
+	private resetExpiration(guildId: string): void {
+		const previous = this.expirationTimers.get(guildId);
+		if (previous) clearTimeout(previous);
+		const registration = this.panels.get(guildId);
+		if (!registration) return;
+		const timer = setTimeout(() => void this.expire(guildId, registration), this.expirationMs);
+		timer.unref?.();
+		this.expirationTimers.set(guildId, timer);
+	}
+
+	private async expire(guildId: string, registration: PanelRegistration): Promise<void> {
+		if (this.panels.get(guildId) !== registration) return;
+		this.clearPanelState(guildId);
+		const channel = await this.fetchChannel(guildId, registration.channelId);
+		if (!channel) return;
+		try {
+			const message = await channel.messages.fetch(registration.messageId);
+			await message.delete();
+		} catch (error) {
+			logger.warn(`Could not delete expired queue panel in guild ${guildId}.`);
+			logger.error("Queue panel expiry delete failed", error);
+		}
+	}
+
+	private clearPanelState(guildId: string): void {
+		this.panels.delete(guildId);
+		const expirationTimer = this.expirationTimers.get(guildId);
+		if (expirationTimer) clearTimeout(expirationTimer);
+		this.expirationTimers.delete(guildId);
+		const refreshTimer = this.refreshTimers.get(guildId);
+		if (refreshTimer) clearTimeout(refreshTimer);
+		this.refreshTimers.delete(guildId);
+		this.pages.delete(guildId);
+		this.selections.delete(guildId);
+	}
 
 	async ensure(guildId: string, channel: TextBasedChannel): Promise<boolean> {
 		const existing = this.panels.get(guildId);
@@ -49,7 +124,9 @@ export class QueuePanelManager {
 		if (!("send" in channel)) return false;
 		try {
 			const message = await channel.send(payload);
+			this.clearPanelState(guildId);
 			this.panels.set(guildId, { channelId: channel.id, messageId: message.id });
+			this.resetExpiration(guildId);
 			return true;
 		} catch (error) {
 			logger.warn(`Could not create queue panel in guild ${guildId}: missing channel permissions or an unavailable message target.`);
@@ -59,6 +136,9 @@ export class QueuePanelManager {
 	}
 
 	async refresh(guildId: string, channelHint?: TextBasedChannel): Promise<boolean> {
+		const scheduledRefresh = this.refreshTimers.get(guildId);
+		if (scheduledRefresh) clearTimeout(scheduledRefresh);
+		this.refreshTimers.delete(guildId);
 		const registration = this.panels.get(guildId);
 		if (!registration) return false;
 		const channel = channelHint ?? await this.fetchChannel(guildId, registration.channelId);
@@ -68,7 +148,7 @@ export class QueuePanelManager {
 			await message.edit(this.buildPayload(guildId));
 			return true;
 		} catch {
-			this.panels.delete(guildId);
+			this.clearPanelState(guildId);
 			return false;
 		}
 	}
@@ -78,7 +158,7 @@ export class QueuePanelManager {
 		if (!interaction.customId.startsWith("queue:v1:")) return false;
 		const guildId = interaction.guildId;
 		const registration = this.panels.get(guildId);
-		if (!registration || interaction.channelId !== registration.channelId) {
+		if (!registration || interaction.channelId !== registration.channelId || interaction.message.id !== registration.messageId) {
 			await interaction.reply({ content: "This queue panel is no longer active.", ephemeral: true });
 			return true;
 		}
@@ -170,7 +250,12 @@ export class QueuePanelManager {
 	} {
 		const current = this.playback.currentTrack(guildId);
 		const pending = this.queues.list(guildId);
-		const pageSize = 24;
+		const selected = this.selections.get(guildId);
+		const selectedTrack = selected?.kind === "current"
+			? current?.queueId === selected.queueId ? current : undefined
+			: pending.find((track) => track.queueId === selected?.queueId);
+		if (selected && !selectedTrack) this.selections.delete(guildId);
+		const pageSize = 10;
 		const totalPages = Math.max(1, Math.ceil(pending.length / pageSize));
 		const page = Math.min(this.pages.get(guildId) ?? 0, totalPages - 1);
 		this.pages.set(guildId, page);
@@ -183,7 +268,7 @@ export class QueuePanelManager {
 			.setFooter({ text: `${pending.length} pending track${pending.length === 1 ? "" : "s"} • Page ${page + 1}/${totalPages}` });
 
 		if (current) {
-			embed.addFields({ name: this.playback.isPaused(guildId) ? "Paused" : "Now playing", value: `${current.author} — [${current.title}](${current.url})` });
+			embed.addFields({ name: this.playback.isPaused(guildId) ? "Paused" : "Now playing", value: `${current.author} — [${current.title}](${current.url})`.slice(0, 1024) });
 		} else {
 			embed.addFields({ name: "Now playing", value: "Nothing is playing." });
 		}
@@ -195,6 +280,9 @@ export class QueuePanelManager {
 			});
 		} else {
 			embed.addFields({ name: "Up next", value: "The queue is empty." });
+		}
+		if (selectedTrack) {
+			embed.addFields({ name: "Selected track", value: `${selectedTrack.author} — ${selectedTrack.title}`.slice(0, 1024) });
 		}
 
 		const paused = this.playback.isPaused(guildId);
@@ -208,10 +296,14 @@ export class QueuePanelManager {
 
 		const options: StringSelectMenuOptionBuilder[] = [];
 		if (current) {
-			options.push(new StringSelectMenuOptionBuilder().setLabel(`Current: ${current.title}`.slice(0, 100)).setValue(`current:${current.queueId}`));
+			const option = new StringSelectMenuOptionBuilder().setLabel(`Current: ${current.title}`.slice(0, 100)).setValue(`current:${current.queueId}`);
+			if (selected?.kind === "current" && selected.queueId === current.queueId) option.setDefault(true);
+			options.push(option);
 		}
 		for (const track of visible) {
-			options.push(new StringSelectMenuOptionBuilder().setLabel(track.title.slice(0, 100)).setDescription(track.author.slice(0, 100)).setValue(`pending:${track.queueId}`));
+			const option = new StringSelectMenuOptionBuilder().setLabel(track.title.slice(0, 100)).setDescription(track.author.slice(0, 100)).setValue(`pending:${track.queueId}`);
+			if (selected?.kind === "pending" && selected.queueId === track.queueId) option.setDefault(true);
+			options.push(option);
 		}
 
 		const rows: ActionRowBuilder<ButtonBuilder | StringSelectMenuBuilder>[] = [transport];
@@ -222,10 +314,11 @@ export class QueuePanelManager {
 			rows.push(removeMenu);
 		}
 
+		const selectedIndex = selected?.kind === "pending" ? pending.findIndex((track) => track.queueId === selected.queueId) : -1;
 		const actions = new ActionRowBuilder<ButtonBuilder>().addComponents(
-			new ButtonBuilder().setCustomId("queue:v1:move-up").setLabel("Move up").setStyle(ButtonStyle.Secondary),
-			new ButtonBuilder().setCustomId("queue:v1:move-down").setLabel("Move down").setStyle(ButtonStyle.Secondary),
-			new ButtonBuilder().setCustomId("queue:v1:remove").setLabel("Remove selected").setStyle(ButtonStyle.Danger),
+			new ButtonBuilder().setCustomId("queue:v1:move-up").setLabel("Move up").setStyle(ButtonStyle.Secondary).setDisabled(selectedIndex <= 0),
+			new ButtonBuilder().setCustomId("queue:v1:move-down").setLabel("Move down").setStyle(ButtonStyle.Secondary).setDisabled(selectedIndex < 0 || selectedIndex >= pending.length - 1),
+			new ButtonBuilder().setCustomId("queue:v1:remove").setLabel("Remove selected").setStyle(ButtonStyle.Danger).setDisabled(!selectedTrack),
 			new ButtonBuilder().setCustomId("queue:v1:prev").setLabel("Previous").setStyle(ButtonStyle.Secondary).setDisabled(page === 0),
 			new ButtonBuilder().setCustomId("queue:v1:next").setLabel("Next").setStyle(ButtonStyle.Secondary).setDisabled(page >= totalPages - 1),
 		);

@@ -15,6 +15,7 @@ import { GuildQueues } from "./queue.js";
 import { PlaybackManager } from "./playback.js";
 import { QueuePanelManager } from "./panel.js";
 import { logger } from "./logger.js";
+import { parsePrefixCommand } from "./commands.js";
 
 config({ path: [".env", "secret.env"] });
 
@@ -68,12 +69,10 @@ client.on(Events.Error, (error) => {
 });
 
 client.on(Events.MessageCreate, async (message) => {
-	if (message.author.bot || !message.guildId || !message.content.startsWith("'")) return;
-
-	const [command, ...argumentParts] = message.content.slice(1).trim().split(/\s+/);
-	if (!command) return;
-	const normalizedCommand = command.toLowerCase();
-	const request = argumentParts.join(" ");
+	if (message.author.bot || !message.guildId) return;
+	const parsedCommand = parsePrefixCommand(message.content);
+	if (!parsedCommand) return;
+	const { command: normalizedCommand, argumentParts, request } = parsedCommand;
 	const notify = async (payload: string | MessageCreateOptions): Promise<void> => {
 		try {
 			await message.reply(typeof payload === "string"
