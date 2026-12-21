@@ -1,0 +1,236 @@
+import {
+	ActionRowBuilder,
+	ButtonBuilder,
+	ButtonStyle,
+	EmbedBuilder,
+	StringSelectMenuBuilder,
+	StringSelectMenuOptionBuilder,
+	type ButtonInteraction,
+	type Interaction,
+	type StringSelectMenuInteraction,
+	type TextBasedChannel,
+	type Client,
+} from "discord.js";
+import type { GuildQueues } from "./queue.js";
+import type { PlaybackManager } from "./playback.js";
+import { logger } from "./logger.js";
+
+interface PanelRegistration {
+	channelId: string;
+	messageId: string;
+}
+
+interface SelectedItem {
+	kind: "current" | "pending";
+	queueId: string;
+}
+
+export class QueuePanelManager {
+	private readonly panels = new Map<string, PanelRegistration>();
+	private readonly pages = new Map<string, number>();
+	private readonly selections = new Map<string, SelectedItem>();
+
+	constructor(
+		private readonly queues: GuildQueues,
+		private readonly playback: PlaybackManager,
+		private readonly client: Client,
+	) {}
+
+	async ensure(guildId: string, channel: TextBasedChannel): Promise<boolean> {
+		const existing = this.panels.get(guildId);
+		if (existing) {
+			const channelMatches = existing.channelId === channel.id;
+			if (channelMatches) {
+				if (await this.refresh(guildId, channel)) return true;
+			}
+		}
+
+		const payload = this.buildPayload(guildId);
+		if (!("send" in channel)) return false;
+		try {
+			const message = await channel.send(payload);
+			this.panels.set(guildId, { channelId: channel.id, messageId: message.id });
+			return true;
+		} catch (error) {
+			logger.warn(`Could not create queue panel in guild ${guildId}: missing channel permissions or an unavailable message target.`);
+			logger.error("Queue panel send failed", error);
+			return false;
+		}
+	}
+
+	async refresh(guildId: string, channelHint?: TextBasedChannel): Promise<boolean> {
+		const registration = this.panels.get(guildId);
+		if (!registration) return false;
+		const channel = channelHint ?? await this.fetchChannel(guildId, registration.channelId);
+		if (!channel) return false;
+		try {
+			const message = await channel.messages.fetch(registration.messageId);
+			await message.edit(this.buildPayload(guildId));
+			return true;
+		} catch {
+			this.panels.delete(guildId);
+			return false;
+		}
+	}
+
+	async handle(interaction: Interaction): Promise<boolean> {
+		if (!interaction.inGuild() || (!interaction.isButton() && !interaction.isStringSelectMenu())) return false;
+		if (!interaction.customId.startsWith("queue:v1:")) return false;
+		const guildId = interaction.guildId;
+		const registration = this.panels.get(guildId);
+		if (!registration || interaction.channelId !== registration.channelId) {
+			await interaction.reply({ content: "This queue panel is no longer active.", ephemeral: true });
+			return true;
+		}
+
+		await interaction.deferUpdate();
+		const action = interaction.customId.slice("queue:v1:".length);
+
+		if (interaction.isStringSelectMenu()) {
+			await this.handleSelection(guildId, interaction);
+			await this.refresh(guildId, interaction.channel ?? undefined);
+			return true;
+		}
+		await this.handleButton(guildId, interaction, action);
+		await this.refresh(guildId, interaction.channel ?? undefined);
+		return true;
+	}
+
+	private async fetchChannel(guildId: string, channelId: string): Promise<TextBasedChannel | undefined> {
+		void guildId;
+		try {
+			const channel = await this.client.channels.fetch(channelId);
+			return channel?.isTextBased() ? channel as TextBasedChannel : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	private async handleSelection(guildId: string, interaction: StringSelectMenuInteraction): Promise<void> {
+		const value = interaction.values[0];
+		if (!value) return;
+		const [kind, queueId] = value.split(":", 2);
+		if ((kind === "current" || kind === "pending") && queueId) {
+			this.selections.set(guildId, { kind, queueId });
+		}
+	}
+
+	private async handleButton(guildId: string, interaction: ButtonInteraction, action: string): Promise<void> {
+		switch (action) {
+		case "pause":
+			this.playback.pause(guildId);
+			break;
+		case "resume":
+			this.playback.resume(guildId);
+			break;
+		case "skip":
+			this.playback.skip(guildId);
+			break;
+		case "stop":
+			this.playback.stop(guildId);
+			break;
+		case "clear":
+			this.queues.clear(guildId);
+			break;
+		case "shuffle":
+			this.queues.shuffle(guildId);
+			break;
+		case "prev":
+			this.pages.set(guildId, Math.max(0, (this.pages.get(guildId) ?? 0) - 1));
+			break;
+		case "next":
+			this.pages.set(guildId, (this.pages.get(guildId) ?? 0) + 1);
+			break;
+		case "remove": {
+			const selected = this.selections.get(guildId);
+			if (!selected) break;
+			if (selected.kind === "current") this.playback.removeCurrent(guildId, selected.queueId);
+			else this.queues.removeById(guildId, selected.queueId);
+			this.selections.delete(guildId);
+			break;
+		}
+		case "move-up":
+		case "move-down": {
+			const selected = this.selections.get(guildId);
+			if (!selected || selected.kind !== "pending") break;
+			const pending = this.queues.list(guildId);
+			const index = pending.findIndex((track) => track.queueId === selected.queueId);
+			if (index < 0) break;
+			const destination = action === "move-up" ? index - 1 : index + 1;
+			this.queues.move(guildId, selected.queueId, destination);
+			break;
+		}
+		}
+		void interaction;
+	}
+
+	private buildPayload(guildId: string): {
+		embeds: EmbedBuilder[];
+		components: ActionRowBuilder<ButtonBuilder | StringSelectMenuBuilder>[];
+	} {
+		const current = this.playback.currentTrack(guildId);
+		const pending = this.queues.list(guildId);
+		const pageSize = 24;
+		const totalPages = Math.max(1, Math.ceil(pending.length / pageSize));
+		const page = Math.min(this.pages.get(guildId) ?? 0, totalPages - 1);
+		this.pages.set(guildId, page);
+		const start = page * pageSize;
+		const visible = pending.slice(start, start + pageSize);
+
+		const embed = new EmbedBuilder()
+			.setTitle("Music Queue")
+			.setColor(this.playback.isPaused(guildId) ? 0xF1C40F : 0x5865F2)
+			.setFooter({ text: `${pending.length} pending track${pending.length === 1 ? "" : "s"} • Page ${page + 1}/${totalPages}` });
+
+		if (current) {
+			embed.addFields({ name: this.playback.isPaused(guildId) ? "Paused" : "Now playing", value: `${current.author} — [${current.title}](${current.url})` });
+		} else {
+			embed.addFields({ name: "Now playing", value: "Nothing is playing." });
+		}
+
+		if (visible.length > 0) {
+			embed.addFields({
+				name: "Up next",
+				value: visible.map((track, offset) => `${start + offset + 1}. ${track.author} — [${track.title}](${track.url})`).join("\n").slice(0, 1024),
+			});
+		} else {
+			embed.addFields({ name: "Up next", value: "The queue is empty." });
+		}
+
+		const paused = this.playback.isPaused(guildId);
+		const transport = new ActionRowBuilder<ButtonBuilder>().addComponents(
+			new ButtonBuilder().setCustomId("queue:v1:" + (paused ? "resume" : "pause")).setLabel(paused ? "Resume" : "Pause").setStyle(ButtonStyle.Primary).setDisabled(!this.playback.isPlaying(guildId) && !paused),
+			new ButtonBuilder().setCustomId("queue:v1:skip").setLabel("Skip").setStyle(ButtonStyle.Secondary).setDisabled(!current),
+			new ButtonBuilder().setCustomId("queue:v1:stop").setLabel("Stop").setStyle(ButtonStyle.Danger),
+			new ButtonBuilder().setCustomId("queue:v1:clear").setLabel("Clear").setStyle(ButtonStyle.Danger).setDisabled(pending.length === 0),
+			new ButtonBuilder().setCustomId("queue:v1:shuffle").setLabel("Shuffle").setStyle(ButtonStyle.Secondary).setDisabled(pending.length < 2),
+		);
+
+		const options: StringSelectMenuOptionBuilder[] = [];
+		if (current) {
+			options.push(new StringSelectMenuOptionBuilder().setLabel(`Current: ${current.title}`.slice(0, 100)).setValue(`current:${current.queueId}`));
+		}
+		for (const track of visible) {
+			options.push(new StringSelectMenuOptionBuilder().setLabel(track.title.slice(0, 100)).setDescription(track.author.slice(0, 100)).setValue(`pending:${track.queueId}`));
+		}
+
+		const rows: ActionRowBuilder<ButtonBuilder | StringSelectMenuBuilder>[] = [transport];
+		if (options.length > 0) {
+			const removeMenu = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+				new StringSelectMenuBuilder().setCustomId("queue:v1:select").setPlaceholder("Select a track to manage").addOptions(options),
+			);
+			rows.push(removeMenu);
+		}
+
+		const actions = new ActionRowBuilder<ButtonBuilder>().addComponents(
+			new ButtonBuilder().setCustomId("queue:v1:move-up").setLabel("Move up").setStyle(ButtonStyle.Secondary),
+			new ButtonBuilder().setCustomId("queue:v1:move-down").setLabel("Move down").setStyle(ButtonStyle.Secondary),
+			new ButtonBuilder().setCustomId("queue:v1:remove").setLabel("Remove selected").setStyle(ButtonStyle.Danger),
+			new ButtonBuilder().setCustomId("queue:v1:prev").setLabel("Previous").setStyle(ButtonStyle.Secondary).setDisabled(page === 0),
+			new ButtonBuilder().setCustomId("queue:v1:next").setLabel("Next").setStyle(ButtonStyle.Secondary).setDisabled(page >= totalPages - 1),
+		);
+		rows.push(actions);
+
+		return { embeds: [embed], components: rows };
+	}
+}

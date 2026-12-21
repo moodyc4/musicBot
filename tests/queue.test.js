@@ -28,3 +28,30 @@ test("removeAt removes only valid zero-based positions", () => {
 	assert.equal(queues.removeAt("guild-a", 5), undefined);
 	assert.equal(queues.removeAt("guild-a", 0.5), undefined);
 });
+
+test("clear and shuffle only mutate pending guild queues", () => {
+	const queues = new GuildQueues();
+	queues.enqueue("guild-a", [track("one"), track("two"), track("three")]);
+	queues.enqueue("guild-b", [track("other")]);
+
+	assert.equal(queues.shuffle("guild-a"), 3);
+	const shuffled = queues.list("guild-a").map(({ title }) => title).sort();
+	assert.deepEqual(shuffled, ["one", "three", "two"]);
+	assert.equal(queues.size("guild-b"), 1);
+	assert.equal(queues.clear("guild-a"), 3);
+	assert.equal(queues.size("guild-a"), 0);
+	assert.equal(queues.clear("guild-a"), 0);
+});
+
+test("tracks have stable IDs for remove and move operations", () => {
+	const queues = new GuildQueues();
+	queues.enqueue("guild-a", [track("one"), track("two"), track("three")]);
+	const [one, two, three] = queues.list("guild-a");
+
+	assert.equal(queues.move("guild-a", three.queueId, 0)?.title, "three");
+	assert.deepEqual(queues.list("guild-a").map(({ title }) => title), ["three", "one", "two"]);
+	assert.equal(queues.removeById("guild-a", one.queueId)?.title, "one");
+	assert.equal(queues.removeById("guild-a", "missing"), undefined);
+	assert.equal(queues.move("guild-a", two.queueId, 99), undefined);
+	assert.deepEqual(queues.list("guild-a").map(({ title }) => title), ["three", "two"]);
+});

@@ -14,7 +14,7 @@ import {
 } from "@discordjs/voice";
 import { resolveStreamUrl } from "./media.js";
 import type { Track } from "./media.js";
-import { GuildQueues } from "./queue.js";
+import { GuildQueues, type QueuedTrack } from "./queue.js";
 import { logger } from "./logger.js";
 
 type Notify = (message: string) => Promise<unknown>;
@@ -32,7 +32,7 @@ interface GuildPlaybackSession {
 	player: AudioPlayer;
 	voiceChannelId: string;
 	notify: Notify;
-	currentTrack?: Track;
+	currentTrack?: QueuedTrack;
 	starting: boolean;
 	stopped: boolean;
 	skipRequested: boolean;
@@ -221,7 +221,25 @@ export class PlaybackManager {
 		return true;
 	}
 
-	currentTrack(guildId: string): Track | undefined {
+	isPaused(guildId: string): boolean {
+		return this.sessions.get(guildId)?.player.state.status === AudioPlayerStatus.Paused;
+	}
+
+	isPlaying(guildId: string): boolean {
+		const status = this.sessions.get(guildId)?.player.state.status;
+		return status === AudioPlayerStatus.Playing || status === AudioPlayerStatus.Buffering;
+	}
+
+	removeCurrent(guildId: string, queueId: string): boolean {
+		const session = this.sessions.get(guildId);
+		if (!session?.currentTrack || session.currentTrack.queueId !== queueId) return false;
+		session.stopped = false;
+		session.currentTrack = undefined;
+		session.player.stop(true);
+		return true;
+	}
+
+	currentTrack(guildId: string): QueuedTrack | undefined {
 		return this.sessions.get(guildId)?.currentTrack;
 	}
 

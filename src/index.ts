@@ -11,6 +11,7 @@ import {
 import { MediaRequestError, resolveTracks } from "./media.js";
 import { GuildQueues } from "./queue.js";
 import { PlaybackManager } from "./playback.js";
+import { QueuePanelManager } from "./panel.js";
 import { logger } from "./logger.js";
 
 config({ path: [".env", "secret.env"] });
@@ -31,6 +32,7 @@ const client = new Client({
 });
 const queues = new GuildQueues();
 const playback = new PlaybackManager(queues);
+const panels = new QueuePanelManager(queues, playback, client);
 
 function commandErrorMessage(error: unknown): string {
 	if (error instanceof MediaRequestError) return error.message;
@@ -85,8 +87,19 @@ client.on(Events.MessageCreate, async (message) => {
 			? PermissionsBitField.Flags.SendMessagesInThreads
 			: PermissionsBitField.Flags.SendMessages;
 		const textPermissions = botMember.permissionsIn(message.channelId);
-		if (!textPermissions?.has([PermissionsBitField.Flags.ViewChannel, sendPermission])) {
-			logger.warn(`Cannot respond to '${normalizedCommand}' in channel ${message.channelId}: missing View Channel or ${message.channel.isThread() ? "Send Messages in Threads" : "Send Messages"}.`);
+		const requiredTextPermissions = [
+			PermissionsBitField.Flags.ViewChannel,
+			sendPermission,
+			PermissionsBitField.Flags.EmbedLinks,
+		];
+		if (!textPermissions?.has(requiredTextPermissions)) {
+			const missing = requiredTextPermissions.filter((permission) => !textPermissions?.has(permission));
+			const missingLabels = missing.map((permission) => {
+				if (permission === PermissionsBitField.Flags.ViewChannel) return "View Channel";
+				if (permission === sendPermission) return message.channel.isThread() ? "Send Messages in Threads" : "Send Messages";
+				return "Embed Links";
+			});
+			logger.warn(`Cannot respond to '${normalizedCommand}' in channel ${message.channelId}: missing ${missingLabels.join(" and ")}.`);
 			return;
 		}
 	}
@@ -99,7 +112,7 @@ client.on(Events.MessageCreate, async (message) => {
 				"`'play <URL or search>` (`'p`, `'a`, `'add`) — queue and play tracks",
 				"`'join` (`'j`) / `'leave` — connect or disconnect",
 				"`'skip` (`'s`, `'sk`), `'pause`, `'resume`, `'stop` — playback controls",
-				"`'queue` (`'q`) — show current and pending tracks",
+				"`'queue` (`'q`) — open the interactive queue panel",
 				"`'remove <number>` (`'r`, `'rm`) — remove a pending track",
 			].join("\n"));
 			return;
@@ -125,6 +138,7 @@ client.on(Events.MessageCreate, async (message) => {
 				const additionalCount = tracks.length - 3;
 				const suffix = additionalCount > 0 ? `\n…and ${additionalCount} more.` : "";
 				await notify(`Added ${tracks.length} track${tracks.length === 1 ? "" : "s"} to this server’s queue (${queueLength} pending).\n${preview}${suffix}`);
+				await panels.refresh(guildId, message.channel);
 			} else if (queues.size(guildId) === 0) {
 				await notify("The queue is empty.");
 				return;
@@ -132,6 +146,7 @@ client.on(Events.MessageCreate, async (message) => {
 				await playback.connect(guildId, voiceChannel.id, voiceChannel.guild.voiceAdapterCreator, notify);
 			}
 			playback.start(guildId);
+			await panels.refresh(guildId, message.channel);
 			return;
 		}
 		case "join":
@@ -150,40 +165,41 @@ client.on(Events.MessageCreate, async (message) => {
 			return;
 		}
 		case "leave":
-			if (playback.disconnect(guildId)) await notify("Left the voice channel.");
-			else await notify("I’m not connected to a voice channel.");
+			if (playback.disconnect(guildId)) {
+				await notify("Left the voice channel.");
+				await panels.refresh(guildId, message.channel);
+			} else await notify("I’m not connected to a voice channel.");
 			return;
 		case "skip":
 		case "s":
 		case "sk":
-			if (playback.skip(guildId)) await notify("*Skipped.*");
-			else await notify("There is no track to skip.");
+			if (playback.skip(guildId)) {
+				await notify("*Skipped.*");
+				await panels.refresh(guildId, message.channel);
+			} else await notify("There is no track to skip.");
 			return;
 		case "pause":
-			if (playback.pause(guildId)) await notify("*Paused.*");
-			else await notify("There is nothing playing to pause.");
+			if (playback.pause(guildId)) {
+				await notify("*Paused.*");
+				await panels.refresh(guildId, message.channel);
+			} else await notify("There is nothing playing to pause.");
 			return;
 		case "resume":
-			if (playback.resume(guildId)) await notify("*Resumed.*");
-			else await notify("Nothing is paused.");
+			if (playback.resume(guildId)) {
+				await notify("*Resumed.*");
+				await panels.refresh(guildId, message.channel);
+			} else await notify("Nothing is paused.");
 			return;
 		case "stop":
-			if (playback.stop(guildId)) await notify("*Stopped playback.* The queued tracks are kept.");
-			else await notify("Nothing is playing.");
+			if (playback.stop(guildId)) {
+				await notify("*Stopped playback.* The queued tracks are kept.");
+				await panels.refresh(guildId, message.channel);
+			} else await notify("Nothing is playing.");
 			return;
 		case "queue":
 		case "q": {
-			const current = playback.currentTrack(guildId);
-			const pending = queues.list(guildId);
-			if (!current && pending.length === 0) {
-				await notify("The queue is empty.");
-				return;
-			}
-			const lines = [
-				...(current ? [`**Now playing:** ${current.author} — [${current.title}](${current.url})`] : []),
-				...pending.map((track, index) => `${index + 1}. ${track.author} — [${track.title}](${track.url})`),
-			];
-			await notify(`**Queue**\n${lines.join("\n")}`.slice(0, 1900));
+			const created = await panels.ensure(guildId, message.channel);
+			if (!created) await notify("I can’t open the queue panel here. I need **View Channel**, **Send Messages**, and **Embed Links** in this channel.");
 			return;
 		}
 		case "remove":
@@ -197,6 +213,7 @@ client.on(Events.MessageCreate, async (message) => {
 			const removed = queues.removeAt(guildId, position - 1);
 			if (removed) await notify(`Removed **${removed.title}** from the queue.`);
 			else await notify("That queue position does not exist.");
+			await panels.refresh(guildId, message.channel);
 			return;
 		}
 		default:
@@ -205,6 +222,14 @@ client.on(Events.MessageCreate, async (message) => {
 	} catch (error) {
 		logger.error(`Command '${normalizedCommand}' failed`, error);
 		await notify(commandErrorMessage(error));
+	}
+});
+
+client.on(Events.InteractionCreate, async (interaction) => {
+	try {
+		await panels.handle(interaction);
+	} catch (error) {
+		logger.error("Queue panel interaction failed", error);
 	}
 });
 
