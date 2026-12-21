@@ -3,15 +3,6 @@ secret
 .env
 secret.env
 
-# Python installation
-bin/
-include/
-lib/
-lib64/
-lib64
-share/
-pyvenv.cfg
-
 # Node.js and TypeScript build output
 node_modules/
 dist/
