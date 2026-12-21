@@ -188,16 +188,18 @@ export class PlaybackManager {
 					}
 				});
 				ffmpeg.on("close", (code) => {
-					if (session.ffmpeg === ffmpeg) session.ffmpeg = undefined;
-					if (code !== 0 && code !== null && this.sessions.get(guildId) === session && !session.stopped) {
+					const wasCurrentPipeline = session.ffmpeg === ffmpeg;
+					if (wasCurrentPipeline) session.ffmpeg = undefined;
+					if (wasCurrentPipeline && code !== 0 && code !== null && this.sessions.get(guildId) === session && !session.stopped) {
 						const details = ffmpegStderr.trim().replace(/https?:\/\/[^\s]+/gi, "<redacted-stream-url>").replace(/\s+/g, " ").slice(-1200);
 						logger.error(`FFmpeg exited with code ${code} in guild ${guildId}${details ? `: ${details}` : ""}`);
 						session.player.stop(true);
 					}
 				});
 				ytDlp.on("close", (code) => {
-					if (session.ytDlp === ytDlp) session.ytDlp = undefined;
-					if (code !== 0 && code !== null && this.sessions.get(guildId) === session && !session.stopped) {
+					const wasCurrentPipeline = session.ytDlp === ytDlp;
+					if (wasCurrentPipeline) session.ytDlp = undefined;
+					if (wasCurrentPipeline && code !== 0 && code !== null && this.sessions.get(guildId) === session && !session.stopped) {
 						const details = ytDlpStderr.trim().replace(/https?:\/\/[^\s]+/gi, "<redacted-stream-url>").replace(/\s+/g, " ").slice(-1200);
 						logger.error(`yt-dlp exited with code ${code} in guild ${guildId}${details ? `: ${details}` : ""}`);
 						session.player.stop(true);
