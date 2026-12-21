@@ -12,17 +12,47 @@ import {
 	type VoiceConnection,
 	type AudioPlayer,
 } from "@discordjs/voice";
+import { EmbedBuilder, type MessageCreateOptions } from "discord.js";
 import { playbackYtDlpArgs } from "./media.js";
 import type { Track } from "./media.js";
 import { GuildQueues, type QueuedTrack } from "./queue.js";
 import { logger } from "./logger.js";
 import { BoundedPrefetchBuffer } from "./prefetch.js";
 
-type Notify = (message: string) => Promise<unknown>;
+type Notify = (payload: string | MessageCreateOptions) => Promise<unknown>;
 
-async function notifySafely(notify: Notify, message: string): Promise<void> {
+export function buildNowPlayingPayload(track: { title?: unknown; author?: unknown; url?: unknown }): MessageCreateOptions {
+	const title = typeof track.title === "string" && track.title.trim()
+		? track.title.trim().slice(0, 256)
+		: "Unknown track";
+	const author = typeof track.author === "string" && track.author.trim()
+		? track.author.trim().slice(0, 4096)
+		: "Unknown artist";
+
+	const embed = new EmbedBuilder()
+		.setAuthor({ name: "Now Playing" })
+		.setTitle(title)
+		.setDescription(author)
+		.setColor(0x5865F2);
+
+	if (typeof track.url === "string") {
+		const url = track.url.trim();
+		try {
+			const parsed = new URL(url);
+			if ((parsed.protocol === "http:" || parsed.protocol === "https:") && url.length <= 2048) {
+				embed.setURL(url);
+			}
+		} catch {
+			// Keep the embed non-linking when the track URL is missing or invalid.
+		}
+	}
+
+	return { embeds: [embed], allowedMentions: { parse: [] } };
+}
+
+async function notifySafely(notify: Notify, payload: string | MessageCreateOptions): Promise<void> {
 	try {
-		await notify(message);
+		await notify(payload);
 	} catch (error) {
 		logger.error("Could not send a playback status message", error);
 	}
@@ -206,7 +236,7 @@ export class PlaybackManager {
 					inputType: pipeline.streamType,
 					metadata: candidate,
 				}));
-				await notifySafely(session.notify, `**Now Playing:** ${candidate.author} — [${candidate.title}](${candidate.url})`);
+				await notifySafely(session.notify, buildNowPlayingPayload(candidate));
 				return;
 			}
 		} finally {

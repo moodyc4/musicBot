@@ -8,6 +8,7 @@ import {
 	PermissionsBitField,
 	type GuildMember,
 	type VoiceBasedChannel,
+	type MessageCreateOptions,
 } from "discord.js";
 import { MediaRequestError, resolveTracks } from "./media.js";
 import { GuildQueues } from "./queue.js";
@@ -73,9 +74,11 @@ client.on(Events.MessageCreate, async (message) => {
 	if (!command) return;
 	const normalizedCommand = command.toLowerCase();
 	const request = argumentParts.join(" ");
-	const notify = async (content: string): Promise<void> => {
+	const notify = async (payload: string | MessageCreateOptions): Promise<void> => {
 		try {
-			await message.reply({ content, allowedMentions: { parse: [] } });
+			await message.reply(typeof payload === "string"
+				? { content: payload, allowedMentions: { parse: [] } }
+				: { ...payload, allowedMentions: { parse: [] } });
 		} catch (error) {
 			logger.error("Could not send a command response", error);
 		}
