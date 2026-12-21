@@ -19,7 +19,7 @@ import { GuildQueues } from "./queue.js";
 import { PlaybackManager } from "./playback.js";
 import { QueuePanelManager } from "./panel.js";
 import { logger } from "./logger.js";
-import { parsePrefixCommand } from "./commands.js";
+import { parsePrefixCommand, parseQueuePositions } from "./commands.js";
 
 config({ path: [".env", "secret.env"] });
 
@@ -172,7 +172,7 @@ client.on(Events.MessageCreate, async (message) => {
 				"`'join` (`'j`) / `'leave` — connect or disconnect",
 				"`'skip` (`'s`, `'sk`), `'pause`, `'resume`, `'stop` — playback controls",
 				"`'queue` (`'q`) — open the interactive queue panel",
-				"`'remove <number>` (`'r`, `'rm`) — remove a pending track",
+				"`'remove <positions/ranges>` (`'r`, `'rm`) — remove pending tracks (e.g. `1-3, 5`)",
 			].join("\n"));
 			return;
 		case "play":
@@ -297,14 +297,18 @@ client.on(Events.MessageCreate, async (message) => {
 		case "remove":
 		case "r":
 		case "rm": {
-			const position = Number(argumentParts[0]);
-			if (!Number.isInteger(position) || position < 1) {
-				await notify("Specify a pending queue position, such as `'remove 2`.");
+			const parsedPositions = parseQueuePositions(argumentParts.join(" "), queues.size(guildId));
+			if (!parsedPositions.positions) {
+				await notify(parsedPositions.error);
 				return;
 			}
-			const removed = queues.removeAt(guildId, position - 1);
-			if (removed) await notify(`Removed **${removed.title}** from the queue.`);
-			else await notify("That queue position does not exist.");
+			const removed = queues.removeAtMany(guildId, parsedPositions.positions.map((position) => position - 1));
+			if (!removed) {
+				await notify("The queue changed before those tracks could be removed. Please try again.");
+				return;
+			}
+			if (removed.length === 1) await notify(`Removed **${removed[0]!.title}** from the queue.`);
+			else await notify(`Removed **${removed.length} tracks** from the queue.`);
 			await panels.refresh(guildId, message.channel);
 			return;
 		}

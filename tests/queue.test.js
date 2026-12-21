@@ -29,6 +29,20 @@ test("removeAt removes only valid zero-based positions", () => {
 	assert.equal(queues.removeAt("guild-a", 0.5), undefined);
 });
 
+test("removeAtMany removes a validated set of indexes atomically", () => {
+	const queues = new GuildQueues();
+	const changes = [];
+	queues.onChange((guildId) => changes.push(guildId));
+	queues.enqueue("guild-a", [track("one"), track("two"), track("three"), track("four")]);
+	changes.length = 0;
+
+	assert.equal(queues.removeAtMany("guild-a", [0, 9]), undefined);
+	assert.deepEqual(queues.list("guild-a").map(({ title }) => title), ["one", "two", "three", "four"]);
+	assert.deepEqual(queues.removeAtMany("guild-a", [0, 2, 2]).map(({ title }) => title), ["three", "one"]);
+	assert.deepEqual(queues.list("guild-a").map(({ title }) => title), ["two", "four"]);
+	assert.deepEqual(changes, ["guild-a"]);
+});
+
 test("clear and shuffle only mutate pending guild queues", () => {
 	const queues = new GuildQueues();
 	queues.enqueue("guild-a", [track("one"), track("two"), track("three")]);

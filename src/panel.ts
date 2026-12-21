@@ -230,14 +230,18 @@ export class QueuePanelManager {
 			break;
 		}
 		case "move-up":
-		case "move-down": {
+		case "move-down":
+		case "play-next":
+		case "play-last": {
 			const selected = this.selections.get(guildId);
 			if (!selected || selected.kind !== "pending") break;
 			const pending = this.queues.list(guildId);
 			const index = pending.findIndex((track) => track.queueId === selected.queueId);
 			if (index < 0) break;
-			const destination = action === "move-up" ? index - 1 : index + 1;
-			this.queues.move(guildId, selected.queueId, destination);
+			const destination = action === "play-next" ? 0
+				: action === "play-last" ? pending.length - 1
+					: action === "move-up" ? index - 1 : index + 1;
+			if (destination !== index) this.queues.move(guildId, selected.queueId, destination);
 			break;
 		}
 		}
@@ -251,10 +255,9 @@ export class QueuePanelManager {
 		const current = this.playback.currentTrack(guildId);
 		const pending = this.queues.list(guildId);
 		const selected = this.selections.get(guildId);
-		const selectedTrack = selected?.kind === "current"
-			? current?.queueId === selected.queueId ? current : undefined
-			: pending.find((track) => track.queueId === selected?.queueId);
-		if (selected && !selectedTrack) this.selections.delete(guildId);
+		const selectedIsCurrent = selected?.kind === "current" && current?.queueId === selected.queueId;
+		const selectedIndex = selected?.kind === "pending" ? pending.findIndex((track) => track.queueId === selected.queueId) : -1;
+		if (selected && !selectedIsCurrent && selectedIndex < 0) this.selections.delete(guildId);
 		const pageSize = 10;
 		const totalPages = Math.max(1, Math.ceil(pending.length / pageSize));
 		const page = Math.min(this.pages.get(guildId) ?? 0, totalPages - 1);
@@ -281,10 +284,6 @@ export class QueuePanelManager {
 		} else {
 			embed.addFields({ name: "Up next", value: "The queue is empty." });
 		}
-		if (selectedTrack) {
-			embed.addFields({ name: "Selected track", value: `${selectedTrack.author} — ${selectedTrack.title}`.slice(0, 1024) });
-		}
-
 		const paused = this.playback.isPaused(guildId);
 		const transport = new ActionRowBuilder<ButtonBuilder>().addComponents(
 			new ButtonBuilder().setCustomId("queue:v1:" + (paused ? "resume" : "pause")).setLabel(paused ? "Resume" : "Pause").setStyle(ButtonStyle.Primary).setDisabled(!this.playback.isPlaying(guildId) && !paused),
@@ -314,15 +313,20 @@ export class QueuePanelManager {
 			rows.push(removeMenu);
 		}
 
-		const selectedIndex = selected?.kind === "pending" ? pending.findIndex((track) => track.queueId === selected.queueId) : -1;
 		const actions = new ActionRowBuilder<ButtonBuilder>().addComponents(
-			new ButtonBuilder().setCustomId("queue:v1:move-up").setLabel("Move up").setStyle(ButtonStyle.Secondary).setDisabled(selectedIndex <= 0),
-			new ButtonBuilder().setCustomId("queue:v1:move-down").setLabel("Move down").setStyle(ButtonStyle.Secondary).setDisabled(selectedIndex < 0 || selectedIndex >= pending.length - 1),
-			new ButtonBuilder().setCustomId("queue:v1:remove").setLabel("Remove selected").setStyle(ButtonStyle.Danger).setDisabled(!selectedTrack),
-			new ButtonBuilder().setCustomId("queue:v1:prev").setLabel("Previous").setStyle(ButtonStyle.Secondary).setDisabled(page === 0),
-			new ButtonBuilder().setCustomId("queue:v1:next").setLabel("Next").setStyle(ButtonStyle.Secondary).setDisabled(page >= totalPages - 1),
+			new ButtonBuilder().setCustomId("queue:v1:move-up").setEmoji("⬆️").setStyle(ButtonStyle.Secondary).setDisabled(selectedIndex <= 0),
+			new ButtonBuilder().setCustomId("queue:v1:move-down").setEmoji("⬇️").setStyle(ButtonStyle.Secondary).setDisabled(selectedIndex < 0 || selectedIndex >= pending.length - 1),
+			new ButtonBuilder().setCustomId("queue:v1:remove").setLabel("Remove selected").setStyle(ButtonStyle.Danger).setDisabled(!selectedIsCurrent && selectedIndex < 0),
+			new ButtonBuilder().setCustomId("queue:v1:prev").setEmoji("⬅️").setStyle(ButtonStyle.Secondary).setDisabled(page === 0),
+			new ButtonBuilder().setCustomId("queue:v1:next").setEmoji("➡️").setStyle(ButtonStyle.Secondary).setDisabled(page >= totalPages - 1),
 		);
 		rows.push(actions);
+
+		const priorities = new ActionRowBuilder<ButtonBuilder>().addComponents(
+			new ButtonBuilder().setCustomId("queue:v1:play-next").setLabel("Play next").setStyle(ButtonStyle.Primary).setDisabled(selectedIndex <= 0),
+			new ButtonBuilder().setCustomId("queue:v1:play-last").setLabel("Play last").setStyle(ButtonStyle.Primary).setDisabled(selectedIndex < 0 || selectedIndex >= pending.length - 1),
+		);
+		rows.push(priorities);
 
 		return { embeds: [embed], components: rows };
 	}

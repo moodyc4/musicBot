@@ -25,7 +25,9 @@ A Discord guild music bot that accepts URL or search requests, maintains a separ
 | `'resume` |  | Resume playback. |
 | `'stop` |  | Stop playback while retaining pending tracks. |
 | `'queue` | `'q` | Open or refresh the interactive queue panel. |
-| `'remove <position>` | `'r`, `'rm` | Remove a pending track by one-based queue position. |
+| `'remove <positions/ranges>` | `'r`, `'rm` | Remove pending tracks by one-based position or inclusive range, e.g. `'rm 1-3, 5`. Commas and spaces may be combined. |
+
+Queue removal targets pending tracks only (not the currently playing track). Repeated or overlapping positions are removed once; if any position is invalid or outside the queue, the entire request is rejected without removing tracks.
 
 ## Requirements
 

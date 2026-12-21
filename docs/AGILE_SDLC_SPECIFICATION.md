@@ -63,7 +63,8 @@ The bot listens for Discord message and interaction events. It resolves media th
 - A queue is maintained independently for every guild ID.
 - Each queued track has a stable UUID for panel remove and move operations.
 - Tracks preserve insertion order.
-- Supported operations are enqueue, dequeue, remove, move, clear, shuffle, and size lookup.
+- Supported operations are enqueue, dequeue, single- or multi-position removal, move, clear, shuffle, and size lookup.
+- Command removal uses one-based pending positions, supports inclusive ascending ranges and comma/space-separated compounds, deduplicates overlaps, and rejects invalid or out-of-range requests atomically.
 - Queue changes notify playback and panel listeners.
 
 ### 4.4 Voice and playback
@@ -82,7 +83,8 @@ The bot listens for Discord message and interaction events. It resolves media th
 
 - The panel is an embed with Discord message components.
 - It shows the current track and up to ten pending tracks per page.
-- Controls include pause/resume, skip, stop, clear, shuffle, previous, next, move up, move down, and remove selected.
+- Controls include pause/resume, skip, stop, clear, shuffle, arrow-emoji pagination and move controls, remove selected, Play next (move selected pending track to the front), and Play last (move it to the end).
+- Track selection remains in the dropdown; no duplicate selected-track embed field is shown. Play next/Play last are disabled when the selected pending track is already at the corresponding endpoint.
 - The panel refreshes automatically for queue and playback changes.
 - Queue activity resets a 15-minute inactivity expiration timer by default.
 - Expired panels are deleted and obsolete panel interactions are rejected.
@@ -125,14 +127,17 @@ The bot listens for Discord message and interaction events. It resolves media th
 - **FR-3.4:** Stop shall stop the current pipeline and retain all pending tracks.
 - **FR-3.5:** Leave shall disconnect the voice session.
 - **FR-3.6:** Queue removal shall not remove an unrelated guild's track.
+- **FR-3.7:** Remove commands shall accept one-based pending positions, inclusive ascending ranges, and comma- or whitespace-separated compounds; duplicates shall be deduplicated, and any invalid or out-of-bounds position shall reject the entire request without mutation.
 
 ### FR-4: Queue panel
 
 - **FR-4.1:** The panel shall display current and pending tracks.
 - **FR-4.2:** Pending tracks shall be presented in pages of ten.
-- **FR-4.3:** A selected current or pending track shall remain visible in the panel state.
+- **FR-4.3:** The panel shall retain the selected current or pending track in the dropdown selection state without a separate selected-track embed field.
 - **FR-4.4:** Panel actions shall update queue and playback state and refresh the panel.
 - **FR-4.5:** Interactions for obsolete, wrong-channel, or wrong-message panels shall be rejected.
+- **FR-4.6:** Play next and Play last shall move the selected pending track to the front or end of the pending queue and be disabled at the matching endpoint.
+- **FR-4.7:** Move and pagination controls shall use arrow emojis instead of text labels.
 
 ### FR-5: Observability
 
@@ -174,8 +179,9 @@ The bot listens for Discord message and interaction events. It resolves media th
 
 **As a** guild member, **I want** to remove or reorder pending tracks, **so that** I can correct the queue.
 
-- Removal can be performed by one-based position or interactive selection.
+- Removal can be performed by one-based position, inclusive range, compound positions/ranges, or interactive selection; command removal is all-or-nothing.
 - Moving is bounded to valid queue positions.
+- Play next and Play last move the selected pending track to the front or end of the queue.
 - Clearing and shuffling affect only the selected guild.
 
 ### US-4: Review queue state
@@ -183,6 +189,7 @@ The bot listens for Discord message and interaction events. It resolves media th
 **As a** listener, **I want** an interactive queue panel, **so that** I can see and control the current and pending tracks.
 
 - The panel shows current state and ten-track pages.
+- The dropdown marks the selected track; arrow emojis represent move and pagination controls.
 - Queue and playback updates refresh it.
 - It expires after inactivity and deletes its Discord message.
 
