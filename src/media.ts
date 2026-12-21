@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 
 export interface Track {
+	id?: string;
 	title: string;
 	author: string;
 	url: string;
@@ -166,4 +167,64 @@ export async function resolveStreamUrl(trackUrl: string): Promise<string> {
 		throw new MediaRequestError("yt-dlp could not find an audio stream for this track.");
 	}
 	return streamUrl;
+}
+
+/** Resolve a search phrase into track candidates without downloading media. */
+export async function resolveSearchCandidates(request: string, limit = 5): Promise<Track[]> {
+	const normalizedRequest = request.trim();
+	if (!normalizedRequest) throw new MediaRequestError("Provide a video URL or search phrase.");
+
+	const prefixedLimit = normalizedRequest.match(/^ytsearch(\d+):(.*)$/s);
+	const effectiveLimit = prefixedLimit
+		? Math.max(1, Math.min(5, Number(prefixedLimit[1])))
+		: Math.min(5, Math.max(3, Math.floor(limit)));
+	const ytSearchArgument = prefixedLimit?.[0] ?? `ytsearch${effectiveLimit}:${normalizedRequest}`;
+	const output = await runYtDlp([
+		"--dump-single-json",
+		"--no-warnings",
+		"--ignore-errors",
+		"--flat-playlist",
+		...ytDlpRuntimeArgs(),
+		...mediaAuthenticationArgs(),
+		"--",
+		ytSearchArgument,
+	]);
+
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(output);
+	} catch {
+		throw new MediaRequestError("yt-dlp returned invalid media information. Try a different search phrase.");
+	}
+
+	let entries: YtDlpEntry[];
+	if (Array.isArray(parsed)) {
+		entries = parsed.filter((entry): entry is YtDlpEntry => typeof entry === "object" && entry !== null);
+		if (entries.length === 0) return [];
+	} else if (typeof parsed === "object" && parsed !== null) {
+		const result = parsed as YtDlpResult;
+		entries = Array.isArray(result.entries)
+			? result.entries.filter((entry): entry is YtDlpEntry => entry !== null)
+			: [result];
+	} else {
+		return [];
+	}
+
+	const candidates: Track[] = entries.slice(0, effectiveLimit).flatMap((entry) => {
+		const id = nonEmptyString(entry.id) ?? "";
+		const title = nonEmptyString(entry.title, entry.fulltitle) ?? "";
+		const author = nonEmptyString(entry.uploader, entry.channel) ?? "";
+		if (!id && !title && !author) return [{ id: "", title: "", author: "" } as Track];
+
+		const url = canonicalUrl(entry);
+		const candidate = { id, title, author } as Track;
+		if (url) {
+			Object.defineProperty(candidate, "url", { value: url, enumerable: false, writable: false, configurable: false });
+		} else {
+			Object.defineProperty(candidate, "url", { value: "", enumerable: false, writable: false, configurable: false });
+		}
+		return [candidate];
+	});
+
+	return candidates;
 }

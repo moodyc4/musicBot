@@ -6,11 +6,15 @@ import {
 	Events,
 	GatewayIntentBits,
 	PermissionsBitField,
+	ActionRowBuilder,
+	StringSelectMenuBuilder,
+	StringSelectMenuOptionBuilder,
 	type GuildMember,
 	type VoiceBasedChannel,
 	type MessageCreateOptions,
 } from "discord.js";
-import { MediaRequestError, resolveTracks } from "./media.js";
+import { MediaRequestError, resolveSearchCandidates, resolveTracks } from "./media.js";
+import { isDirectMediaRequest, parseSearchReply, SearchSessionManager, type SearchSession } from "./search.js";
 import { GuildQueues } from "./queue.js";
 import { PlaybackManager } from "./playback.js";
 import { QueuePanelManager } from "./panel.js";
@@ -36,6 +40,7 @@ const client = new Client({
 const queues = new GuildQueues();
 const playback = new PlaybackManager(queues);
 const panels = new QueuePanelManager(queues, playback, client);
+const searchSessions = new SearchSessionManager({ timeoutMs: 30_000 });
 
 function commandErrorMessage(error: unknown): string {
 	if (error instanceof MediaRequestError) return error.message;
@@ -70,6 +75,57 @@ client.on(Events.Error, (error) => {
 
 client.on(Events.MessageCreate, async (message) => {
 	if (message.author.bot || !message.guildId) return;
+
+	const activeSearch = searchSessions.get(message.guildId, message.channelId, message.author.id);
+	if (activeSearch) {
+		const normalized = message.content.trim().toLowerCase().replace(/\s+/g, " ");
+		const reply = parseSearchReply(normalized, activeSearch.candidates.length);
+		const recognizedAttempt = /^\d+$/.test(normalized) || normalized === "cancel" || normalized === "c";
+		if (recognizedAttempt) {
+			searchSessions.reset(activeSearch, (expired) => { void deleteSearchPrompt(expired, message.channelId); });
+		}
+
+		if (reply.kind === "cancel") {
+			searchSessions.dispose(message.guildId, message.channelId, message.author.id);
+			await deleteSearchPrompt(activeSearch, message.channelId);
+			await message.reply({ content: "Search cancelled.", allowedMentions: { parse: [] } }).catch((error) => logger.error("Could not send search cancellation reply", error));
+			return;
+		}
+		if (reply.kind === "selected") {
+			const candidate = activeSearch.candidates[reply.index];
+			if (!candidate) return;
+			searchSessions.dispose(message.guildId, message.channelId, message.author.id);
+			await deleteSearchPrompt(activeSearch, message.channelId);
+			try {
+				const voiceChannel = message.member?.voice.channel;
+				if (!voiceChannel) {
+					await message.reply({ content: "You need to be in a voice channel first.", allowedMentions: { parse: [] } });
+					return;
+				}
+				const missingVoicePermissions = getMissingVoicePermissions(voiceChannel, message.guild?.members.me);
+				if (missingVoicePermissions.length > 0) {
+					await message.reply({ content: `I need **${missingVoicePermissions.join("** and **")}** permission${missingVoicePermissions.length === 1 ? "" : "s"} in **${voiceChannel.name}** to play audio.`, allowedMentions: { parse: [] } });
+					return;
+				}
+				await playback.connect(message.guildId, voiceChannel.id, voiceChannel.guild.voiceAdapterCreator, async (payload) => {
+					await message.reply({ ...(typeof payload === "string" ? { content: payload } : payload), allowedMentions: { parse: [] } }).catch((error) => logger.error("Could not send search playback response", error));
+				});
+				const queueLength = queues.enqueue(message.guildId, [candidate]);
+				playback.start(message.guildId);
+				await message.reply({ content: `Added **${candidate.title}** — ${candidate.author} to this server’s queue (${queueLength} pending).`, allowedMentions: { parse: [] } });
+				await panels.refresh(message.guildId, message.channel);
+			} catch (error) {
+				logger.error("Search candidate selection failed", error);
+				await message.reply({ content: commandErrorMessage(error), allowedMentions: { parse: [] } }).catch((replyError) => logger.error("Could not send search selection error", replyError));
+			}
+			return;
+		}
+		if (/^\d+$/.test(normalized)) {
+			await message.reply({ content: `Choose a number from 1 to ${activeSearch.candidates.length}, or reply \`cancel\`.`, allowedMentions: { parse: [] } }).catch((error) => logger.error("Could not send out-of-range search reply", error));
+		}
+		return;
+	}
+
 	const parsedCommand = parsePrefixCommand(message.content);
 	if (!parsedCommand) return;
 	const { command: normalizedCommand, argumentParts, request } = parsedCommand;
@@ -134,6 +190,31 @@ client.on(Events.MessageCreate, async (message) => {
 			}
 			if (request) {
 				await notify("**Processing...**");
+				if (!isDirectMediaRequest(request)) {
+					const candidates = await resolveSearchCandidates(request, 5);
+					const content = candidates.map((candidate, index) => `**${index + 1}.** ${candidate.author} — ${candidate.title}`).join("\n") + "\n\nReply with a number or `cancel`/`c`.";
+					const options = candidates.map((candidate, index) =>
+						new StringSelectMenuOptionBuilder()
+							.setLabel(candidate.title.slice(0, 100))
+							.setDescription(candidate.author.slice(0, 100))
+							.setValue(String(index)),
+					);
+					const session = searchSessions.create(guildId, message.channelId, message.author.id, candidates, (expired) => {
+						void deleteSearchPrompt(expired, message.channelId);
+					});
+					const menu = new StringSelectMenuBuilder()
+						.setCustomId(`search:v1:${session.id}:select`)
+						.setPlaceholder("Choose a track")
+						.addOptions(options);
+					const prompt = await message.reply({
+						content,
+						allowedMentions: { parse: [] },
+						components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)],
+					});
+					searchSessions.setPromptMessage(session, prompt.id);
+					return;
+				}
+
 				const startupStartedAt = performance.now();
 				const [tracks] = await Promise.all([
 					resolveTracks(request).then((resolvedTracks) => {
@@ -238,9 +319,54 @@ client.on(Events.MessageCreate, async (message) => {
 
 client.on(Events.InteractionCreate, async (interaction) => {
 	try {
+		if (interaction.inGuild() && interaction.isStringSelectMenu() && interaction.customId.startsWith("search:v1:")) {
+			const parts = interaction.customId.split(":");
+			const sessionId = parts[2];
+			const session = sessionId ? searchSessions.getById(sessionId) : undefined;
+			if (!session
+				|| interaction.guildId !== session.guildId
+				|| interaction.channelId !== session.channelId
+				|| interaction.user.id !== session.requesterId
+				|| !session.promptMessageId
+				|| interaction.message.id !== session.promptMessageId) {
+				await interaction.reply({ content: "This search prompt is no longer active.", ephemeral: true });
+				return;
+			}
+
+			const index = Number(interaction.values[0]);
+			const candidate = Number.isInteger(index) ? session.candidates[index] : undefined;
+			if (!candidate) {
+				await interaction.reply({ content: "That search candidate is no longer available.", ephemeral: true });
+				return;
+			}
+
+			await interaction.deferUpdate();
+			searchSessions.dispose(session.guildId, session.channelId, session.requesterId);
+			await deleteSearchPrompt(session, interaction.channelId);
+			const member = interaction.member as GuildMember;
+			const voiceChannel = member.voice.channel;
+			if (!voiceChannel) {
+				await interaction.followUp({ content: "You need to be in a voice channel first.", ephemeral: true });
+				return;
+			}
+			const missingVoicePermissions = getMissingVoicePermissions(voiceChannel, interaction.guild?.members.me);
+			if (missingVoicePermissions.length > 0) {
+				await interaction.followUp({ content: `I need **${missingVoicePermissions.join("** and **")}** permission${missingVoicePermissions.length === 1 ? "" : "s"} in **${voiceChannel.name}** to play audio.`, ephemeral: true });
+				return;
+			}
+			await playback.connect(session.guildId, voiceChannel.id, voiceChannel.guild.voiceAdapterCreator, async (payload) => {
+				const content = typeof payload === "string" ? payload : "Playback status updated.";
+				await interaction.followUp({ content, ephemeral: true }).catch((error) => logger.error("Could not send search menu playback response", error));
+			});
+			const queueLength = queues.enqueue(session.guildId, [candidate]);
+			playback.start(session.guildId);
+			await interaction.followUp({ content: `Added **${candidate.title}** — ${candidate.author} to this server’s queue (${queueLength} pending).`, ephemeral: true });
+			await panels.refresh(session.guildId, interaction.channel ?? undefined);
+			return;
+		}
 		await panels.handle(interaction);
 	} catch (error) {
-		logger.error("Queue panel interaction failed", error);
+		logger.error("Queue panel or search interaction failed", error);
 	}
 });
 
@@ -266,3 +392,16 @@ process.on("uncaughtException", (error: Error) => {
 	client.destroy();
 	void logger.flush().finally(() => process.exit(1));
 });
+
+async function deleteSearchPrompt(session: SearchSession, channelId: string): Promise<void> {
+	if (!session.promptMessageId) return;
+	try {
+		const channel = await client.channels.fetch(channelId);
+		if (!channel?.isTextBased() || !("messages" in channel)) return;
+		const prompt = await channel.messages.fetch(session.promptMessageId);
+		await prompt.delete();
+	} catch (error) {
+		logger.warn(`Could not delete expired or completed search prompt in guild ${session.guildId}.`);
+		logger.error("Search prompt delete failed", error);
+	}
+}

@@ -230,12 +230,63 @@ The repository evidence identifies the following items that should be addressed 
 2. **No persistent queue or session recovery:** restarting the process loses guild queues and sessions.
 3. **No authorization model:** the implementation does not identify role-based owner or DJ permissions.
 4. **No song duration or end-time metadata:** the current panel shows title and artist but not duration or position.
-5. **Limited media-search behavior:** plain searches resolve only `ytsearch1` unless another form is supplied.
+5. **Limited media-search behavior:** plain searches resolve only `ytsearch1` unless another form is supplied. The interactive candidate-search design is proposed in section 12 and would replace silent first-result selection.
 6. **No automated external media integration test:** tests use fixture executables rather than live services.
 7. **Discord permissions and external executable availability remain deployment concerns.**
 8. **Panel expiry and process restart behavior are in-memory and are not persisted.**
+9. **No interactive search for plain text:** `'play <search>` directly enqueues the first result instead of prompting for selection. **Inferred.**
 
-## 12. Test Coverage Summary
+## 12. Interactive Music Search Proposal
+
+**Status: Implemented.**
+
+### 12.1 Purpose and behavior
+
+Plain text in `'play <search>` should retrieve three to five candidates instead of silently using `ytsearch1`. The result must be selectable using a number reply (keyboard/text) and may optionally provide a Discord select menu.
+
+1. Validate the requester’s voice channel and permissions, then acknowledge lookup.
+2. Distinguish direct URLs/playlists from plain search text; preserve the existing `resolveTracks` path for URLs and playlists.
+3. Resolve plain text with `yt-dlp` as `ytsearch5:<request>` and show numbered candidates with title and artist.
+4. Reply with values `1` through `5`, plus `cancel`/`c`. A select menu, if present, delegates to the same selection function.
+5. Enqueue exactly one selected `Track`, connect if needed, and start playback. Cancellation or timeout changes no queue or playback state.
+
+### 12.2 Media API and yt-dlp arguments
+
+Add `resolveSearchCandidates(request: string, limit?: number): Promise<Track[]>`, bounded to 3-5 candidates and defaulting to 5. Use `--dump-single-json`, `--no-warnings`, `--ignore-errors`, `--flat-playlist`, runtime/authentication arguments, and `--` before the final `ytsearchN:<request>` argument. Reuse `toTrack` normalization and the existing `MediaRequestError` and subprocess protections. Never interpolate search text into a shell command.
+
+### 12.3 Interaction state
+
+Use a small in-memory session map scoped by guild, original channel, and requester:
+
+```text
+SearchSession {
+  guildId, channelId, requesterId,
+  candidates: readonly Track[], expiresAt,
+  collector or timeout handle
+}
+```
+
+A Discord `createMessageCollector` or `MessageCreate` filter should require an exact guild/channel/requester match. Normalize text such as whitespace and numeric replies; reject out-of-range or unrelated text without changing the queue. The session expires after 30 seconds of inactivity, is cleared after selection/cancellation, and is bounded to one active prompt per requester/channel. Discord select-menu interactions should verify guild, channel, message, and custom ID, matching the existing panel guard pattern.
+
+### 12.4 Functional acceptance criteria
+
+- A plain search returns at most five candidates; direct URLs and playlists do not trigger the prompt.
+- Replying `3` enqueues only candidate three and starts playback.
+- `cancel` or `c` enqueues nothing.
+- Other users, channels, and guilds cannot select the prompt.
+- Replies after timeout or cancellation are ignored.
+- Missing `yt-dlp`, malformed output, lookup timeout, and no-result searches produce safe Discord replies and detailed logs.
+- Candidate stream URLs are not displayed or logged.
+
+### 12.5 Implementation sequence and tests
+
+1. Add the pure candidate resolver and fixture tests for `ytsearchN:`, argument safety, normalization, limits, and empty/malformed results.
+2. Add a pure number/text reply parser and tests for valid, cancel, out-of-range, and unrelated input.
+3. Add a guild/channel/requester-scoped session manager with timeout and cleanup tests.
+4. Integrate plain-text detection into `'play`, while retaining URL/playlist behavior.
+5. Optionally add a select menu that calls the same selection function.
+
+## 13. Test Coverage Summary
 
 | Area | Verified Behavior |
 |---|---|
@@ -247,7 +298,7 @@ The repository evidence identifies the following items that should be addressed 
 | Panel | Automatic refresh, inactivity expiry, pagination, selection, and obsolete interactions. |
 | Logging | Timestamp formatting, private permissions, cause logging, and rotation archives. |
 
-## 13. Proposed Agile Delivery Backlog
+## 14. Proposed Agile Delivery Backlog
 
 Future work should be sequenced by priority:
 
@@ -255,6 +306,7 @@ Future work should be sequenced by priority:
 2. Add persistent queue options or a documented restart policy.
 3. Expand integration tests for Discord events and live voice pipelines.
 4. Add track duration, elapsed position, and richer queue metadata.
-5. Improve media-source validation and configurable search defaults.
-6. Add health checks and deployable configuration validation.
-7. Add metrics for voice startup, prefetch hit rate, and media failures.
+5. Implement interactive 3-5 candidate search for plain text `'play` requests, with text-number and optional select-menu selection.
+6. Improve media-source validation and configurable search defaults.
+7. Add health checks and deployable configuration validation.
+8. Add metrics for voice startup, prefetch hit rate, and media failures.

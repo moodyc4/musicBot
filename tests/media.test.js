@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { MediaRequestError, playbackYtDlpArgs, resolveStreamUrl, resolveTracks } from "../dist/media.js";
+import { MediaRequestError, playbackYtDlpArgs, resolveSearchCandidates, resolveStreamUrl, resolveTracks } from "../dist/media.js";
 
 async function withFakeYtDlp(output, run) {
 	const directory = await mkdtemp(join(tmpdir(), "music-bot-test-"));
@@ -87,5 +87,103 @@ test("invalid requests and malformed yt-dlp output return safe errors", async ()
 	});
 	await withFakeYtDlp("", async () => {
 		await assert.rejects(resolveStreamUrl("https://example.com/watch"), /could not find an audio stream/);
+	});
+});
+
+test("resolveSearchCandidates extracts video IDs and titles from various yt-dlp outputs", async () => {
+	const metadata = {
+		entries: [
+			{ id: "video-1", title: "First Result", uploader: "Artist", extractor_key: "Youtube" },
+			{ id: "video-2", title: "Second Result", uploader: "Artist", extractor_key: "Youtube" },
+		],
+	};
+	await withFakeYtDlp(JSON.stringify(metadata), async () => {
+		const candidates = await resolveSearchCandidates("search text");
+		assert.deepEqual(candidates, [
+			{ id: "video-1", title: "First Result", author: "Artist" },
+			{ id: "video-2", title: "Second Result", author: "Artist" },
+		]);
+	});
+});
+
+test("search with ytsearchN prefix limits results to N candidates", async () => {
+	const metadata = {
+		entries: [
+			{ id: "video-1", title: "First Result", uploader: "Artist", extractor_key: "Youtube" },
+			{ id: "video-2", title: "Second Result", uploader: "Artist", extractor_key: "Youtube" },
+			{ id: "video-3", title: "Third Result", uploader: "Artist", extractor_key: "Youtube" },
+		],
+	};
+	await withFakeYtDlp(JSON.stringify(metadata), async () => {
+		const candidates = await resolveSearchCandidates("ytsearch2:search text");
+		assert.deepEqual(candidates, [
+			{ id: "video-1", title: "First Result", author: "Artist" },
+			{ id: "video-2", title: "Second Result", author: "Artist" },
+		]);
+	});
+});
+
+test("search with malformed or empty results is handled gracefully", async () => {
+	await withFakeYtDlp("[]", async () => {
+		const candidates = await resolveSearchCandidates("search text");
+		assert.deepEqual(candidates, []);
+	});
+	await withFakeYtDlp("[{}]", async () => {
+		const candidates = await resolveSearchCandidates("search text");
+		assert.deepEqual(candidates, [{ id: "", title: "", author: "" }]);
+	});
+});
+
+test("resolveSearchCandidates normalizes up to five candidates and uses ytsearchN", async () => {
+	const metadata = {
+		entries: [
+			{ id: "video-1", title: "First", uploader: "Artist 1", extractor_key: "Youtube" },
+			null,
+			{ webpage_url: "https://example.com/second", fulltitle: "Second", channel: "Artist 2" },
+		],
+	};
+	const directory = await mkdtemp(join(tmpdir(), "music-bot-search-test-"));
+	const argsPath = join(directory, "args.json");
+	const previousArgsPath = process.env.YTDLP_TEST_ARGS_PATH;
+	try {
+		process.env.YTDLP_TEST_ARGS_PATH = argsPath;
+		await withFakeYtDlp(JSON.stringify(metadata), async () => {
+			const tracks = await resolveSearchCandidates("literal; $(do-not-run)");
+			assert.deepEqual(tracks, [
+				{ id: "video-1", title: "First", author: "Artist 1" },
+				{ id: "", title: "Second", author: "Artist 2" },
+			]);
+		});
+		const args = JSON.parse(await readFile(argsPath, "utf8"));
+		assert.equal(args.at(-1), "ytsearch5:literal; $(do-not-run)");
+		assert.equal(args.at(-2), "--");
+	} finally {
+		if (previousArgsPath === undefined) delete process.env.YTDLP_TEST_ARGS_PATH;
+		else process.env.YTDLP_TEST_ARGS_PATH = previousArgsPath;
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("resolveSearchCandidates bounds limits from three to five", async () => {
+	await withFakeYtDlp(JSON.stringify({ entries: [
+		{ id: "one", title: "One", extractor_key: "Youtube" },
+		{ id: "two", title: "Two", extractor_key: "Youtube" },
+		{ id: "three", title: "Three", extractor_key: "Youtube" },
+		{ id: "four", title: "Four", extractor_key: "Youtube" },
+		{ id: "five", title: "Five", extractor_key: "Youtube" },
+		{ id: "six", title: "Six", extractor_key: "Youtube" },
+	] }), async () => {
+		assert.equal((await resolveSearchCandidates("query", 1)).length, 3);
+		assert.equal((await resolveSearchCandidates("query", 99)).length, 5);
+	});
+});
+
+test("resolveSearchCandidates rejects empty, malformed, and result-free searches", async () => {
+	await assert.rejects(resolveSearchCandidates("   "), MediaRequestError);
+	await withFakeYtDlp("not json", async () => {
+		await assert.rejects(resolveSearchCandidates("query"), /invalid media information/);
+	});
+	await withFakeYtDlp(JSON.stringify({ entries: [null] }), async () => {
+		assert.deepEqual(await resolveSearchCandidates("query"), []);
 	});
 });
