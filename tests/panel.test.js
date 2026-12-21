@@ -77,7 +77,7 @@ test("queue activity extends expiry, then deletes the panel message", async () =
 	panel.dispose();
 });
 
-test("selection remains visible and marked in the paged menu", async () => {
+test("selection remains marked in the paged menu without a redundant selected-track field", async () => {
 	const currentTrack = { ...track("current"), queueId: "current-id" };
 	const { queues, panel, channel, edits } = makePanel({ currentTrack });
 	queues.enqueue("guild-a", Array.from({ length: 26 }, (_, index) => track(`track-${index + 1}`)));
@@ -100,7 +100,46 @@ test("selection remains visible and marked in the paged menu", async () => {
 	const menu = latest.components[1].toJSON().components[0];
 	assert.equal(menu.options.length, 11);
 	assert.equal(menu.options.find((option) => option.value === `pending:${visibleTrack.queueId}`).default, true);
-	assert.match(embed.fields.find((field) => field.name === "Selected track").value, /track-1/);
+	assert.equal(embed.fields.some((field) => field.name === "Selected track"), false);
+	panel.dispose();
+});
+
+test("Play next and Play last reorder the selected pending track and arrow controls render", async () => {
+	const { queues, panel, channel, edits, getSentPayload } = makePanel();
+	queues.enqueue("guild-a", [track("one"), track("two"), track("three")]);
+	assert.equal(await panel.ensure("guild-a", channel), true);
+
+	const initialRows = getSentPayload().components.map((row) => row.toJSON());
+	assert.equal(initialRows.length, 4);
+	assert.deepEqual(initialRows[2].components.map((button) => button.emoji?.name), ["⬆️", "⬇️", undefined, "⬅️", "➡️"]);
+	assert.deepEqual(initialRows[3].components.map((button) => button.label), ["Play next", "Play last"]);
+
+	const selected = queues.list("guild-a")[1];
+	const interaction = async (customId, values) => panel.handle({
+		inGuild: () => true,
+		isButton: () => !values,
+		isStringSelectMenu: () => Boolean(values),
+		customId,
+		guildId: "guild-a",
+		channelId: channel.id,
+		message: { id: "panel-message" },
+		channel,
+		...(values ? { values } : {}),
+		deferUpdate: async () => {},
+	});
+
+	await interaction("queue:v1:select", [`pending:${selected.queueId}`]);
+	await interaction("queue:v1:play-next");
+	assert.deepEqual(queues.list("guild-a").map(({ title }) => title), ["two", "one", "three"]);
+	let rows = edits.at(-1).components.map((row) => row.toJSON());
+	assert.equal(rows[3].components[0].disabled, true);
+	assert.equal(rows[3].components[1].disabled, false);
+
+	await interaction("queue:v1:play-last");
+	assert.deepEqual(queues.list("guild-a").map(({ title }) => title), ["one", "three", "two"]);
+	rows = edits.at(-1).components.map((row) => row.toJSON());
+	assert.equal(rows[3].components[0].disabled, false);
+	assert.equal(rows[3].components[1].disabled, true);
 	panel.dispose();
 });
 

@@ -50,6 +50,20 @@ export class GuildQueues {
 		return track;
 	}
 
+	removeAtMany(guildId: string, indexes: readonly number[]): QueuedTrack[] | undefined {
+		const queue = this.queues.get(guildId);
+		if (!queue) return indexes.length === 0 ? [] : undefined;
+		if (indexes.some((index) => !Number.isInteger(index) || index < 0 || index >= queue.length)) return undefined;
+
+		const uniqueDescending = [...new Set(indexes)].sort((left, right) => right - left);
+		const removed = uniqueDescending.map((index) => queue.splice(index, 1)[0]).filter((track) => track !== undefined);
+		if (removed.length > 0) {
+			if (queue.length === 0) this.queues.delete(guildId);
+			this.notifyChanged(guildId);
+		}
+		return removed;
+	}
+
 	removeById(guildId: string, queueId: string): QueuedTrack | undefined {
 		const queue = this.queues.get(guildId);
 		if (!queue) return undefined;
