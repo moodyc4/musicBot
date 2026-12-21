@@ -1,0 +1,178 @@
+import { config } from "dotenv";
+import {
+	ActivityType,
+	Client,
+	Events,
+	GatewayIntentBits,
+} from "discord.js";
+import { MediaRequestError, resolveTracks } from "./media.js";
+import { GuildQueues } from "./queue.js";
+import { PlaybackManager } from "./playback.js";
+
+config({ path: [".env", "secret.env"] });
+
+const token = process.env.DISCORD_TOKEN;
+
+if (!token) {
+	throw new Error("DISCORD_TOKEN is missing. Set it in your environment or .env file.");
+}
+
+const client = new Client({
+	intents: [
+		GatewayIntentBits.Guilds,
+		GatewayIntentBits.GuildVoiceStates,
+		GatewayIntentBits.GuildMessages,
+		GatewayIntentBits.MessageContent,
+	],
+});
+const queues = new GuildQueues();
+const playback = new PlaybackManager(queues);
+
+function commandErrorMessage(error: unknown): string {
+	if (error instanceof MediaRequestError) return error.message;
+	if (error instanceof Error && error.message.startsWith("I couldn’t connect to that voice channel.")) {
+		return error.message;
+	}
+	return "The command failed unexpectedly. Please try again; the details were logged.";
+}
+
+client.once(Events.ClientReady, (readyClient) => {
+	readyClient.user.setPresence({
+		activities: [{ name: "Project Zomboid", type: ActivityType.Playing }],
+		status: "online",
+	});
+	console.log("Music Bot Online.");
+});
+
+client.on(Events.Error, (error) => {
+	console.error("Discord client error:", error);
+});
+
+client.on(Events.MessageCreate, async (message) => {
+	if (message.author.bot || !message.guildId || !message.content.startsWith("'")) return;
+
+	const [command, ...argumentParts] = message.content.slice(1).trim().split(/\s+/);
+	if (!command) return;
+	const normalizedCommand = command.toLowerCase();
+	const request = argumentParts.join(" ");
+	const notify = async (content: string): Promise<void> => {
+		try {
+			await message.reply({ content, allowedMentions: { parse: [] } });
+		} catch (error) {
+			console.error("Could not send a command response:", error);
+		}
+	};
+	const voiceChannel = message.member?.voice.channel;
+	const guildId = message.guildId;
+
+	try {
+		switch (normalizedCommand) {
+		case "help":
+			await notify([
+				"**Music bot commands** (prefix: `'`)",
+				"`'play <URL or search>` (`'p`, `'a`, `'add`) — queue and play tracks",
+				"`'join` (`'j`) / `'leave` — connect or disconnect",
+				"`'skip` (`'s`, `'sk`), `'pause`, `'resume`, `'stop` — playback controls",
+				"`'queue` (`'q`) — show current and pending tracks",
+				"`'remove <number>` (`'r`, `'rm`) — remove a pending track",
+			].join("\n"));
+			return;
+		case "play":
+		case "p":
+		case "a":
+		case "add": {
+			if (!voiceChannel) {
+				await notify("You need to be in a voice channel first.");
+				return;
+			}
+			if (request) {
+				await notify("**Processing...**");
+				const tracks = await resolveTracks(request);
+				await playback.connect(guildId, voiceChannel.id, voiceChannel.guild.voiceAdapterCreator, notify);
+				const queueLength = queues.enqueue(guildId, tracks);
+				const preview = tracks.slice(0, 3).map(({ title, author }) => `• ${title} — ${author}`).join("\n");
+				const additionalCount = tracks.length - 3;
+				const suffix = additionalCount > 0 ? `\n…and ${additionalCount} more.` : "";
+				await notify(`Added ${tracks.length} track${tracks.length === 1 ? "" : "s"} to this server’s queue (${queueLength} pending).\n${preview}${suffix}`);
+			} else if (queues.size(guildId) === 0) {
+				await notify("The queue is empty.");
+				return;
+			} else {
+				await playback.connect(guildId, voiceChannel.id, voiceChannel.guild.voiceAdapterCreator, notify);
+			}
+			playback.start(guildId);
+			return;
+		}
+		case "join":
+		case "j":
+			if (!voiceChannel) {
+				await notify("You need to be in a voice channel first.");
+				return;
+			}
+			await playback.connect(guildId, voiceChannel.id, voiceChannel.guild.voiceAdapterCreator, notify);
+			await notify(`Joined **${voiceChannel.name}**.`);
+			return;
+		case "leave":
+			if (playback.disconnect(guildId)) await notify("Left the voice channel.");
+			else await notify("I’m not connected to a voice channel.");
+			return;
+		case "skip":
+		case "s":
+		case "sk":
+			if (playback.skip(guildId)) await notify("*Skipped.*");
+			else await notify("There is no track to skip.");
+			return;
+		case "pause":
+			if (playback.pause(guildId)) await notify("*Paused.*");
+			else await notify("There is nothing playing to pause.");
+			return;
+		case "resume":
+			if (playback.resume(guildId)) await notify("*Resumed.*");
+			else await notify("Nothing is paused.");
+			return;
+		case "stop":
+			if (playback.stop(guildId)) await notify("*Stopped playback.* The queued tracks are kept.");
+			else await notify("Nothing is playing.");
+			return;
+		case "queue":
+		case "q": {
+			const current = playback.currentTrack(guildId);
+			const pending = queues.list(guildId);
+			if (!current && pending.length === 0) {
+				await notify("The queue is empty.");
+				return;
+			}
+			const lines = [
+				...(current ? [`**Now playing:** ${current.author} — [${current.title}](${current.url})`] : []),
+				...pending.map((track, index) => `${index + 1}. ${track.author} — [${track.title}](${track.url})`),
+			];
+			await notify(`**Queue**\n${lines.join("\n")}`.slice(0, 1900));
+			return;
+		}
+		case "remove":
+		case "r":
+		case "rm": {
+			const position = Number(argumentParts[0]);
+			if (!Number.isInteger(position) || position < 1) {
+				await notify("Specify a pending queue position, such as `'remove 2`.");
+				return;
+			}
+			const removed = queues.removeAt(guildId, position - 1);
+			if (removed) await notify(`Removed **${removed.title}** from the queue.`);
+			else await notify("That queue position does not exist.");
+			return;
+		}
+		default:
+			return;
+		}
+	} catch (error) {
+		console.error(`Command '${normalizedCommand}' failed:`, error);
+		await notify(commandErrorMessage(error));
+	}
+});
+
+client.login(token).catch((error: unknown) => {
+	console.error("Failed to log in to Discord:", error);
+	client.destroy();
+	process.exitCode = 1;
+});

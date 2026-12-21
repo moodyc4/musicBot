@@ -1,5 +1,7 @@
 # Client secret token
 secret
+.env
+secret.env
 
 # Python installation
 bin/
@@ -9,3 +11,7 @@ lib64/
 lib64
 share/
 pyvenv.cfg
+
+# Node.js and TypeScript build output
+node_modules/
+dist/
