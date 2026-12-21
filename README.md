@@ -69,6 +69,36 @@ Queue removal targets pending tracks only (not the currently playing track). Rep
 
 For development, run `npm run dev`.
 
+## Docker deployment (Debian)
+
+The production image uses Node.js 22 on Debian Bookworm, installs `yt-dlp`, Deno, and FFmpeg, runs the bot as an unprivileged user, and stores rotated logs in a named Docker volume. The image build runs `npm test`; the runtime image contains only production Node dependencies and compiled output.
+
+1. Install Docker Engine and the Docker Compose plugin on the Debian server.
+2. Copy or clone this project onto the server, then create the private environment file:
+
+   ```sh
+   cp .env.example .env
+   ```
+
+   Edit `.env` and set `DISCORD_TOKEN` to the bot token. Do not commit or share this file.
+
+3. Build and start the bot:
+
+   ```sh
+   docker compose up -d --build
+   ```
+
+4. Check startup output and follow logs:
+
+   ```sh
+   docker compose ps
+   docker compose logs -f music-bot
+   ```
+
+Stop it with `docker compose down`. The `unless-stopped` restart policy brings the bot back after a container or server restart. Log files persist in the `bot-logs` volume; remove that volume only if you also want to delete the logs. Rebuild after updating the project with `docker compose up -d --build`.
+
+No inbound port is published. The server/container needs outbound access to Discord and media providers, including UDP traffic for Discord voice. Queues and active playback are in memory and will not survive a restart. Optional `YTDLP_COOKIES` files must be mounted into the container separately and the variable must point to their in-container path.
+
 ## Quality and Tests
 
 Run the complete build and test suite with:
