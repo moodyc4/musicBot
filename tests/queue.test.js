@@ -55,3 +55,18 @@ test("tracks have stable IDs for remove and move operations", () => {
 	assert.equal(queues.move("guild-a", two.queueId, 99), undefined);
 	assert.deepEqual(queues.list("guild-a").map(({ title }) => title), ["three", "two"]);
 });
+
+test("queue changes notify playback observers for pending-order updates", () => {
+	const queues = new GuildQueues();
+	const changedGuilds = [];
+	const unsubscribe = queues.onChange((guildId) => changedGuilds.push(guildId));
+	queues.enqueue("guild-a", [track("one"), track("two")]);
+	const [one, two] = queues.list("guild-a");
+	queues.move("guild-a", two.queueId, 0);
+	queues.removeById("guild-a", one.queueId);
+	queues.clear("guild-a");
+	unsubscribe();
+	queues.enqueue("guild-b", [track("other")]);
+
+	assert.deepEqual(changedGuilds, ["guild-a", "guild-a", "guild-a", "guild-a"]);
+});

@@ -1,4 +1,5 @@
 import { config } from "dotenv";
+import { performance } from "node:perf_hooks";
 import {
 	ActivityType,
 	Client,
@@ -131,8 +132,16 @@ client.on(Events.MessageCreate, async (message) => {
 			}
 			if (request) {
 				await notify("**Processing...**");
-				const tracks = await resolveTracks(request);
-				await playback.connect(guildId, voiceChannel.id, voiceChannel.guild.voiceAdapterCreator, notify);
+				const startupStartedAt = performance.now();
+				const [tracks] = await Promise.all([
+					resolveTracks(request).then((resolvedTracks) => {
+						logger.info(`Media lookup completed in ${Math.round(performance.now() - startupStartedAt)} ms.`);
+						return resolvedTracks;
+					}),
+					playback.connect(guildId, voiceChannel.id, voiceChannel.guild.voiceAdapterCreator, notify).then(() => {
+						logger.info(`Voice connection became ready in ${Math.round(performance.now() - startupStartedAt)} ms.`);
+					}),
+				]);
 				const queueLength = queues.enqueue(guildId, tracks);
 				const preview = tracks.slice(0, 3).map(({ title, author }) => `• ${title} — ${author}`).join("\n");
 				const additionalCount = tracks.length - 3;

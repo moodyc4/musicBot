@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
 	AudioPlayerStatus,
 	createAudioPlayer,
@@ -12,10 +12,11 @@ import {
 	type VoiceConnection,
 	type AudioPlayer,
 } from "@discordjs/voice";
-import { mediaAuthenticationArgs, ytDlpRuntimeArgs } from "./media.js";
+import { playbackYtDlpArgs } from "./media.js";
 import type { Track } from "./media.js";
 import { GuildQueues, type QueuedTrack } from "./queue.js";
 import { logger } from "./logger.js";
+import { BoundedPrefetchBuffer } from "./prefetch.js";
 
 type Notify = (message: string) => Promise<unknown>;
 
@@ -36,14 +37,52 @@ interface GuildPlaybackSession {
 	starting: boolean;
 	stopped: boolean;
 	skipRequested: boolean;
-	ffmpeg?: ChildProcess;
-	ytDlp?: ChildProcess;
+	activePipeline?: PlaybackPipeline;
+	prefetchedPipeline?: PlaybackPipeline;
+}
+
+interface PlaybackPipeline {
+	track: QueuedTrack;
+	ytDlp: ChildProcess;
+	ffmpeg: ChildProcess;
+	buffer: BoundedPrefetchBuffer;
+	streamType: StreamType;
+	failure?: Error;
+	ytDlpStderr: string;
+	ffmpegStderr: string;
+	failureHandled: boolean;
+	createdAt: number;
+	activatedAt?: number;
+	playingLogged: boolean;
+	prefetchHit: boolean;
+}
+
+const PREFETCH_BUFFER_BYTES = 384 * 1024;
+
+function supportsLibopus(ffmpegPath: string): boolean {
+	try {
+		const result = spawnSync(ffmpegPath, ["-hide_banner", "-encoders"], {
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "pipe"],
+			timeout: 5_000,
+		});
+		return result.status === 0 && `${result.stdout ?? ""}${result.stderr ?? ""}`.includes("libopus");
+	} catch {
+		return false;
+	}
 }
 
 export class PlaybackManager {
 	private readonly sessions = new Map<string, GuildPlaybackSession>();
+	private readonly ffmpegPath = process.env.FFMPEG_PATH ?? "ffmpeg";
+	private readonly useLibopus = supportsLibopus(this.ffmpegPath);
 
-	constructor(private readonly queues: GuildQueues) {}
+	constructor(private readonly queues: GuildQueues) {
+		queues.onChange((guildId) => {
+			const session = this.sessions.get(guildId);
+			if (session && !session.starting) this.reconcilePrefetch(session);
+		});
+	}
 
 	async connect(
 		guildId: string,
@@ -87,9 +126,16 @@ export class PlaybackManager {
 		});
 
 		session.player.on(AudioPlayerStatus.Idle, () => {
-			this.terminatePipeline(session);
+			this.cancelActivePipeline(session);
 			session.currentTrack = undefined;
 			if (!session.stopped) void this.playNext(guildId);
+		});
+		session.player.on(AudioPlayerStatus.Playing, () => {
+			const pipeline = session.activePipeline;
+			if (!pipeline || pipeline.playingLogged) return;
+			pipeline.playingLogged = true;
+			const elapsedMs = Math.round(performance.now() - (pipeline.activatedAt ?? pipeline.createdAt));
+			logger.info(`Playback reached Playing in guild ${guildId} after ${elapsedMs} ms (prefetch ${pipeline.prefetchHit ? "hit" : "miss"}).`);
 		});
 		session.player.on("error", (error) => {
 			logger.error(`Audio player error in guild ${guildId}`, error);
@@ -138,77 +184,26 @@ export class PlaybackManager {
 					continue;
 				}
 
-				const ytDlpPath = process.env.YTDLP_PATH ?? "yt-dlp";
-				const ytDlp = spawn(ytDlpPath, [
-					"--quiet", "--no-warnings", "--no-playlist",
-					"--format", "bestaudio/best",
-					"--output", "-",
-					...ytDlpRuntimeArgs(),
-					...mediaAuthenticationArgs(),
-					"--", candidate.url,
-				], { stdio: ["ignore", "pipe", "pipe"] });
-				session.ytDlp = ytDlp;
-				let ytDlpStderr = "";
-				ytDlp.stderr?.on("data", (chunk: Buffer) => {
-					ytDlpStderr = (ytDlpStderr + chunk.toString("utf8")).slice(-8000);
-				});
-				ytDlp.on("error", (error) => {
-					logger.error(`Unable to start yt-dlp in guild ${guildId}`, error);
-					if (session.ytDlp === ytDlp) session.ytDlp = undefined;
+				let pipeline = session.prefetchedPipeline?.track.queueId === candidate.queueId
+					? session.prefetchedPipeline
+					: undefined;
+				if (session.prefetchedPipeline && session.prefetchedPipeline !== pipeline) this.cancelPrefetchedPipeline(session);
+				session.prefetchedPipeline = undefined;
+				if (pipeline?.failure) {
+					this.cancelPipeline(pipeline);
+					pipeline = undefined;
+				}
+				pipeline ??= this.createPipeline(session, candidate);
+				if (!pipeline) {
 					session.player.stop(true);
-				});
-
-				const ffmpegPath = process.env.FFMPEG_PATH ?? "ffmpeg";
-				const ffmpeg = spawn(ffmpegPath, [
-					"-hide_banner", "-loglevel", "error",
-					"-i", "pipe:0",
-					"-vn", "-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1",
-				], { stdio: ["pipe", "pipe", "pipe"] });
-				session.ffmpeg = ffmpeg;
-				ytDlp.stdout!.pipe(ffmpeg.stdin!);
-				ytDlp.stdout!.on("error", (error: NodeJS.ErrnoException) => {
-					if (error.code !== "EPIPE") logger.error(`yt-dlp output stream error in guild ${guildId}`, error);
-				});
-				ffmpeg.stdin!.on("error", (error: NodeJS.ErrnoException) => {
-					if (error.code !== "EPIPE") logger.error(`FFmpeg input stream error in guild ${guildId}`, error);
-				});
-				let ffmpegStderr = "";
-				ffmpeg.stderr?.on("data", (chunk: Buffer) => {
-					ffmpegStderr = (ffmpegStderr + chunk.toString("utf8")).slice(-8000);
-				});
-				ffmpeg.on("error", (error) => {
-					logger.error(`Unable to start FFmpeg in guild ${guildId}`, error);
-					if (session.ffmpeg === ffmpeg) session.ffmpeg = undefined;
-					ytDlp.kill("SIGTERM");
-					if (this.sessions.get(guildId) === session && !session.stopped) {
-						session.player.stop(true);
-						void notifySafely(session.notify, (error as NodeJS.ErrnoException).code === "ENOENT"
-							? "FFmpeg isn’t installed or couldn’t be found. Install it or set FFMPEG_PATH."
-							: "FFmpeg could not start; I’ll try the next queued track.");
-					}
-				});
-				ffmpeg.on("close", (code) => {
-					const wasCurrentPipeline = session.ffmpeg === ffmpeg;
-					if (wasCurrentPipeline) session.ffmpeg = undefined;
-					if (wasCurrentPipeline && code !== 0 && code !== null && this.sessions.get(guildId) === session && !session.stopped) {
-						const details = ffmpegStderr.trim().replace(/https?:\/\/[^\s]+/gi, "<redacted-stream-url>").replace(/\s+/g, " ").slice(-1200);
-						logger.error(`FFmpeg exited with code ${code} in guild ${guildId}${details ? `: ${details}` : ""}`);
-						session.player.stop(true);
-					}
-				});
-				ytDlp.on("close", (code) => {
-					const wasCurrentPipeline = session.ytDlp === ytDlp;
-					if (wasCurrentPipeline) session.ytDlp = undefined;
-					if (wasCurrentPipeline && code !== 0 && code !== null && this.sessions.get(guildId) === session && !session.stopped) {
-						const details = ytDlpStderr.trim().replace(/https?:\/\/[^\s]+/gi, "<redacted-stream-url>").replace(/\s+/g, " ").slice(-1200);
-						logger.error(`yt-dlp exited with code ${code} in guild ${guildId}${details ? `: ${details}` : ""}`);
-						session.player.stop(true);
-					}
-				});
-
+					track = this.queues.dequeue(guildId);
+					continue;
+				}
+				session.activePipeline = pipeline;
+				pipeline.activatedAt = performance.now();
 				session.currentTrack = candidate;
-				session.player.play(createAudioResource(ffmpeg.stdout!, {
-					inputType: StreamType.Raw,
+				session.player.play(createAudioResource(pipeline.buffer.toReadable(), {
+					inputType: pipeline.streamType,
 					metadata: candidate,
 				}));
 				await notifySafely(session.notify, `**Now Playing:** ${candidate.author} — [${candidate.title}](${candidate.url})`);
@@ -216,10 +211,139 @@ export class PlaybackManager {
 			}
 		} finally {
 			session.starting = false;
+			this.reconcilePrefetch(session);
 			if (!session.stopped && this.sessions.get(guildId) === session && session.player.state.status === AudioPlayerStatus.Idle && this.queues.size(guildId) > 0) {
 				void this.playNext(guildId);
 			}
 		}
+	}
+
+	private createPipeline(session: GuildPlaybackSession, track: QueuedTrack, prefetched = false): PlaybackPipeline | undefined {
+		const guildId = track.queueId;
+		const ytDlpPath = process.env.YTDLP_PATH ?? "yt-dlp";
+		let ytDlp: ChildProcess;
+		try {
+			ytDlp = spawn(ytDlpPath, playbackYtDlpArgs(track.url), { stdio: ["ignore", "pipe", "pipe"] });
+		} catch (error) {
+			logger.error(`Unable to start yt-dlp for queue item ${guildId}`, error);
+			return undefined;
+		}
+		let ffmpeg: ChildProcess;
+		const ffmpegArgs = this.useLibopus
+			? [
+				"-hide_banner", "-loglevel", "error",
+				"-i", "pipe:0",
+				"-vn", "-c:a", "libopus", "-application", "audio", "-frame_duration", "20",
+				"-f", "ogg", "pipe:1",
+			]
+			: [
+				"-hide_banner", "-loglevel", "error",
+				"-i", "pipe:0",
+				"-vn", "-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1",
+			];
+		try {
+			ffmpeg = spawn(this.ffmpegPath, ffmpegArgs, { stdio: ["pipe", "pipe", "pipe"] });
+		} catch (error) {
+			logger.error(`Unable to start FFmpeg for queue item ${guildId}`, error);
+			ytDlp.kill("SIGTERM");
+			return undefined;
+		}
+
+		const pipeline: PlaybackPipeline = {
+			track,
+			ytDlp,
+			ffmpeg,
+			buffer: new BoundedPrefetchBuffer(ffmpeg.stdout!, PREFETCH_BUFFER_BYTES),
+			streamType: this.useLibopus ? StreamType.OggOpus : StreamType.Raw,
+			ytDlpStderr: "",
+			ffmpegStderr: "",
+			failureHandled: false,
+			createdAt: performance.now(),
+			playingLogged: false,
+			prefetchHit: prefetched,
+		};
+		ytDlp.stdout!.pipe(ffmpeg.stdin!);
+		ytDlp.stderr?.on("data", (chunk: Buffer) => {
+			pipeline.ytDlpStderr = (pipeline.ytDlpStderr + chunk.toString("utf8")).slice(-8000);
+		});
+		ffmpeg.stderr?.on("data", (chunk: Buffer) => {
+			pipeline.ffmpegStderr = (pipeline.ffmpegStderr + chunk.toString("utf8")).slice(-8000);
+		});
+		ytDlp.stdout!.on("error", (error: NodeJS.ErrnoException) => {
+			if (error.code !== "EPIPE") this.failPipeline(session, pipeline, "yt-dlp output stream error", error);
+		});
+		ffmpeg.stdin!.on("error", (error: NodeJS.ErrnoException) => {
+			if (error.code !== "EPIPE") this.failPipeline(session, pipeline, "FFmpeg input stream error", error);
+		});
+		ytDlp.on("error", (error) => this.failPipeline(session, pipeline, "Unable to start yt-dlp", error));
+		ffmpeg.on("error", (error) => this.failPipeline(session, pipeline, "Unable to start FFmpeg", error));
+		ytDlp.on("close", (code) => {
+			if (code !== 0 && code !== null) this.failPipeline(session, pipeline, `yt-dlp exited with code ${code}`);
+		});
+		ffmpeg.on("close", (code) => {
+			if (code !== 0 && code !== null) this.failPipeline(session, pipeline, `FFmpeg exited with code ${code}`);
+		});
+		return pipeline;
+	}
+
+	private failPipeline(session: GuildPlaybackSession, pipeline: PlaybackPipeline, message: string, error?: Error): void {
+		if (pipeline.failureHandled) return;
+		pipeline.failureHandled = true;
+		pipeline.failure = error ?? new Error(message);
+		const isActive = session.activePipeline === pipeline;
+		const isPrefetched = session.prefetchedPipeline === pipeline;
+		if (!isActive && !isPrefetched) return;
+		const stderr = pipeline.ffmpegStderr || pipeline.ytDlpStderr;
+		const details = stderr.trim().replace(/https?:\/\/[^\s]+/gi, "<redacted-stream-url>").replace(/\s+/g, " ").slice(-1200);
+		logger.error(`${message} in guild ${session.connection.joinConfig.guildId}${details ? `: ${details}` : ""}`, error);
+		if (!isActive) {
+			pipeline.buffer.cancel();
+			pipeline.ytDlp.kill("SIGTERM");
+			pipeline.ffmpeg.kill("SIGTERM");
+			return;
+		}
+		this.cancelActivePipeline(session);
+		if (this.sessions.get(session.connection.joinConfig.guildId) === session && !session.stopped) {
+			void notifySafely(session.notify, (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT"
+				? "FFmpeg or yt-dlp isn’t installed or couldn’t be found. Check the configured executable paths."
+				: "Playback failed; I’ll try the next queued track.");
+			session.player.stop(true);
+		}
+	}
+
+	private reconcilePrefetch(session: GuildPlaybackSession): void {
+		if (!session.activePipeline || session.stopped || this.sessions.get(session.connection.joinConfig.guildId) !== session) {
+			this.cancelPrefetchedPipeline(session);
+			return;
+		}
+		const nextTrack = this.queues.list(session.connection.joinConfig.guildId)[0];
+		if (!nextTrack) {
+			this.cancelPrefetchedPipeline(session);
+			return;
+		}
+		if (session.prefetchedPipeline?.track.queueId === nextTrack.queueId) return;
+		this.cancelPrefetchedPipeline(session);
+		session.prefetchedPipeline = this.createPipeline(session, nextTrack, true);
+	}
+
+	private cancelActivePipeline(session: GuildPlaybackSession): void {
+		const pipeline = session.activePipeline;
+		session.activePipeline = undefined;
+		if (pipeline) this.cancelPipeline(pipeline);
+	}
+
+	private cancelPrefetchedPipeline(session: GuildPlaybackSession): void {
+		const pipeline = session.prefetchedPipeline;
+		session.prefetchedPipeline = undefined;
+		if (pipeline) this.cancelPipeline(pipeline);
+	}
+
+	private cancelPipeline(pipeline: PlaybackPipeline): void {
+		pipeline.buffer.cancel();
+		pipeline.ytDlp.stdout?.destroy();
+		pipeline.ffmpeg.stdin?.destroy();
+		if (pipeline.ytDlp.exitCode === null && pipeline.ytDlp.signalCode === null) pipeline.ytDlp.kill("SIGTERM");
+		if (pipeline.ffmpeg.exitCode === null && pipeline.ffmpeg.signalCode === null) pipeline.ffmpeg.kill("SIGTERM");
 	}
 
 	pause(guildId: string): boolean {
@@ -236,7 +360,7 @@ export class PlaybackManager {
 		const session = this.sessions.get(guildId);
 		if (!session) return false;
 		if (session.player.state.status !== AudioPlayerStatus.Idle) {
-			this.terminatePipeline(session);
+			this.cancelActivePipeline(session);
 			session.player.stop(true);
 			return true;
 		}
@@ -255,7 +379,8 @@ export class PlaybackManager {
 		const session = this.sessions.get(guildId);
 		if (!session || (session.player.state.status === AudioPlayerStatus.Idle && !session.starting)) return false;
 		session.stopped = true;
-		this.terminatePipeline(session);
+		this.cancelActivePipeline(session);
+		this.cancelPrefetchedPipeline(session);
 		session.player.stop(true);
 		return true;
 	}
@@ -274,7 +399,7 @@ export class PlaybackManager {
 		if (!session?.currentTrack || session.currentTrack.queueId !== queueId) return false;
 		session.stopped = false;
 		session.currentTrack = undefined;
-		this.terminatePipeline(session);
+		this.cancelActivePipeline(session);
 		session.player.stop(true);
 		return true;
 	}
@@ -287,19 +412,12 @@ export class PlaybackManager {
 		const session = this.sessions.get(guildId);
 		if (!session) return false;
 		session.stopped = true;
-		this.terminatePipeline(session);
+		this.cancelActivePipeline(session);
+		this.cancelPrefetchedPipeline(session);
 		session.player.stop(true);
 		session.connection.destroy();
 		this.sessions.delete(guildId);
 		return true;
 	}
 
-	private terminatePipeline(session: GuildPlaybackSession): void {
-		session.ytDlp?.stdout?.destroy();
-		session.ffmpeg?.stdin?.destroy();
-		session.ytDlp?.kill("SIGTERM");
-		session.ffmpeg?.kill("SIGTERM");
-		session.ytDlp = undefined;
-		session.ffmpeg = undefined;
-	}
 }

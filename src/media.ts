@@ -98,6 +98,19 @@ export function mediaAuthenticationArgs(): string[] {
 	return args;
 }
 
+/** Build the streaming yt-dlp arguments; audio-only is preferred, with muxed fallback. */
+export function playbackYtDlpArgs(trackUrl: string): string[] {
+	return [
+		"--quiet", "--no-warnings", "--no-playlist",
+		"--format", "bestaudio/best",
+		"--format-sort", "acodec:opus",
+		"--output", "-",
+		...ytDlpRuntimeArgs(),
+		...mediaAuthenticationArgs(),
+		"--", trackUrl,
+	];
+}
+
 /** Resolve a URL or search phrase into tracks without downloading media. */
 export async function resolveTracks(request: string): Promise<Track[]> {
 	const normalizedRequest = request.trim();

@@ -40,7 +40,7 @@ async function rotateIfNeeded(): Promise<void> {
 	await rename(logPath, `${logPath}.1`);
 }
 
-async function appendLog(level: "ERROR" | "WARN", message: string, error?: unknown): Promise<void> {
+async function appendLog(level: "ERROR" | "WARN" | "INFO", message: string, error?: unknown): Promise<void> {
 	const logPath = getLogPath();
 	const details = error === undefined ? "" : `\n${formatError(error)}`;
 	const entry = `${new Date().toISOString()} ${level} ${message}${details}\n`;
@@ -49,7 +49,7 @@ async function appendLog(level: "ERROR" | "WARN", message: string, error?: unkno
 	await appendFile(logPath, entry, { encoding: "utf8", mode: 0o600 });
 }
 
-function enqueue(level: "ERROR" | "WARN", message: string, error?: unknown): void {
+function enqueue(level: "ERROR" | "WARN" | "INFO", message: string, error?: unknown): void {
 	writeChain = writeChain
 		.then(() => appendLog(level, message, error))
 		.catch((loggingError: unknown) => {
@@ -58,6 +58,10 @@ function enqueue(level: "ERROR" | "WARN", message: string, error?: unknown): voi
 }
 
 export const logger = {
+	info(message: string): void {
+		console.info(message);
+		enqueue("INFO", message);
+	},
 	error(message: string, error?: unknown): void {
 		console.error(message, error ?? "");
 		enqueue("ERROR", message, error);

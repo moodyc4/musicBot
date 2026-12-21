@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { MediaRequestError, resolveStreamUrl, resolveTracks } from "../dist/media.js";
+import { MediaRequestError, playbackYtDlpArgs, resolveStreamUrl, resolveTracks } from "../dist/media.js";
 
 async function withFakeYtDlp(output, run) {
 	const directory = await mkdtemp(join(tmpdir(), "music-bot-test-"));
@@ -66,6 +66,18 @@ test("resolveStreamUrl accepts a valid fresh HTTP audio URL", async () => {
 	await withFakeYtDlp("https://media.example/audio?token=redacted\n", async () => {
 		assert.equal(await resolveStreamUrl("https://example.com/watch"), "https://media.example/audio?token=redacted");
 	});
+});
+
+test("playback yt-dlp arguments prefer audio-only and retain the compatible fallback", () => {
+	const args = playbackYtDlpArgs("https://example.com/watch?v=audio-test");
+	const formatIndex = args.indexOf("--format");
+	assert.equal(args[formatIndex + 1], "bestaudio/best");
+	const formatSortIndex = args.indexOf("--format-sort");
+	assert.equal(args[formatSortIndex + 1], "acodec:opus");
+	assert.equal(args.includes("--no-playlist"), true);
+	assert.equal(args.at(-2), "--");
+	assert.equal(args.at(-1), "https://example.com/watch?v=audio-test");
+	assert.equal(args.includes("bestaudio*"), false);
 });
 
 test("invalid requests and malformed yt-dlp output return safe errors", async () => {

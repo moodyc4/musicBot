@@ -8,12 +8,23 @@ export interface QueuedTrack extends Track {
 /** Keeps independent pending tracks for each Discord guild. */
 export class GuildQueues {
 	private readonly queues = new Map<string, QueuedTrack[]>();
+	private readonly changeListeners = new Set<(guildId: string) => void>();
+
+	onChange(listener: (guildId: string) => void): () => void {
+		this.changeListeners.add(listener);
+		return () => this.changeListeners.delete(listener);
+	}
+
+	private notifyChanged(guildId: string): void {
+		for (const listener of this.changeListeners) listener(guildId);
+	}
 
 	enqueue(guildId: string, tracks: readonly Track[]): number {
 		const queue = this.queues.get(guildId) ?? [];
 		const queued = tracks.map((track) => ({ ...track, queueId: randomUUID() }));
 		queue.push(...queued);
 		this.queues.set(guildId, queue);
+		if (queued.length > 0) this.notifyChanged(guildId);
 		return queue.length;
 	}
 
@@ -25,6 +36,7 @@ export class GuildQueues {
 		const queue = this.queues.get(guildId);
 		const track = queue?.shift();
 		if (queue?.length === 0) this.queues.delete(guildId);
+		if (track) this.notifyChanged(guildId);
 		return track;
 	}
 
@@ -34,6 +46,7 @@ export class GuildQueues {
 
 		const [track] = queue.splice(index, 1);
 		if (queue.length === 0) this.queues.delete(guildId);
+		if (track) this.notifyChanged(guildId);
 		return track;
 	}
 
@@ -53,6 +66,7 @@ export class GuildQueues {
 		const [track] = queue.splice(fromIndex, 1);
 		if (!track) return undefined;
 		queue.splice(toIndex, 0, track);
+		this.notifyChanged(guildId);
 		return track;
 	}
 
@@ -61,6 +75,7 @@ export class GuildQueues {
 		if (!queue) return 0;
 		const count = queue.length;
 		this.queues.delete(guildId);
+		this.notifyChanged(guildId);
 		return count;
 	}
 
@@ -71,6 +86,7 @@ export class GuildQueues {
 			const other = Math.floor(Math.random() * (index + 1));
 			[queue[index], queue[other]] = [queue[other]!, queue[index]!];
 		}
+		if (queue.length > 1) this.notifyChanged(guildId);
 		return queue.length;
 	}
 
