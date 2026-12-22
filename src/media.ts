@@ -101,17 +101,20 @@ export function mediaAuthenticationArgs(): string[] {
 
 /** Build the streaming yt-dlp arguments; audio-only is preferred, with muxed fallback. */
 export function playbackYtDlpArgs(trackUrl: string): string[] {
-	return [
+	const args = [
 		"--quiet", "--no-warnings", "--no-playlist",
 		"--format", "bestaudio/best",
-		"--format-sort", "acodec:opus",
 		"--retries", "3", "--fragment-retries", "3", "--retry-sleep", "2",
-		"--extractor-args", process.env.YTDLP_EXTRACTOR_ARGS?.trim() || "youtube:player_client=android,web_safari",
+	];
+	const extractorArgs = process.env.YTDLP_EXTRACTOR_ARGS?.trim();
+	if (extractorArgs) args.push("--extractor-args", extractorArgs);
+	args.push(
 		"--output", "-",
 		...ytDlpRuntimeArgs(),
 		...mediaAuthenticationArgs(),
 		"--", trackUrl,
-	];
+	);
+	return args;
 }
 
 /** Resolve a URL or search phrase into tracks without downloading media. */
