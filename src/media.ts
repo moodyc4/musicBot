@@ -105,6 +105,8 @@ export function playbackYtDlpArgs(trackUrl: string): string[] {
 		"--quiet", "--no-warnings", "--no-playlist",
 		"--format", "bestaudio/best",
 		"--format-sort", "acodec:opus",
+		"--retries", "3", "--fragment-retries", "3", "--retry-sleep", "2",
+		"--extractor-args", process.env.YTDLP_EXTRACTOR_ARGS?.trim() || "youtube:player_client=android,web_safari",
 		"--output", "-",
 		...ytDlpRuntimeArgs(),
 		...mediaAuthenticationArgs(),

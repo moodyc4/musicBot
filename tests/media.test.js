@@ -78,6 +78,9 @@ test("playback yt-dlp arguments prefer audio-only and retain the compatible fall
 	assert.equal(args.at(-2), "--");
 	assert.equal(args.at(-1), "https://example.com/watch?v=audio-test");
 	assert.equal(args.includes("bestaudio*"), false);
+	const extractorArgsIndex = args.indexOf("--extractor-args");
+	assert.equal(args[extractorArgsIndex + 1], "youtube:player_client=android,web_safari");
+	assert.equal(args.includes("--retries"), true);
 });
 
 test("invalid requests and malformed yt-dlp output return safe errors", async () => {
