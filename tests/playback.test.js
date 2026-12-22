@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildNowPlayingPayload } from "../dist/playback.js";
+import { AutoLeaveController, buildNowPlayingPayload, countHumanMembers } from "../dist/playback.js";
+
+function wait(ms) {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function serializedEmbed(track) {
 	const payload = buildNowPlayingPayload(track);
@@ -35,4 +39,48 @@ test("Now Playing payload uses fallbacks and omits missing or invalid links", ()
 	assert.equal(invalid.title, "Track");
 	assert.equal(invalid.description, "Artist");
 	assert.equal(invalid.url, undefined);
+});
+
+test("auto-leave ignores bots and disconnects when no humans remain", async () => {
+	let disconnects = 0;
+	const members = [{ user: { bot: true } }];
+	const controller = new AutoLeaveController(() => true, () => disconnects++, 10);
+	const getHumanMemberCount = () => countHumanMembers(members);
+
+	assert.equal(getHumanMemberCount(), 0);
+	controller.update("guild", "voice", getHumanMemberCount(), getHumanMemberCount);
+	await wait(30);
+	assert.equal(disconnects, 1);
+});
+
+test("auto-leave is canceled when a human returns during the grace period", async () => {
+	let disconnects = 0;
+	const controller = new AutoLeaveController(() => true, () => disconnects++, 15);
+	controller.update("guild", "voice", 0);
+	controller.update("guild", "voice", 1);
+	await wait(35);
+	assert.equal(disconnects, 0);
+});
+
+test("auto-leave rechecks occupancy when the grace period expires", async () => {
+	let disconnects = 0;
+	let humanMemberCount = 0;
+	const controller = new AutoLeaveController(() => true, () => disconnects++, 10);
+	controller.update("guild", "voice", 0, () => humanMemberCount);
+	humanMemberCount = 1;
+	await wait(30);
+	assert.equal(disconnects, 0);
+});
+
+test("stale auto-leave timers do not disconnect a replaced session", async () => {
+	let disconnects = 0;
+	let activeChannelId = "new-voice";
+	const controller = new AutoLeaveController(
+		(_guildId, channelId) => activeChannelId === channelId,
+		() => disconnects++,
+		10,
+	);
+	controller.update("guild", "old-voice", 0);
+	await wait(30);
+	assert.equal(disconnects, 0);
 });

@@ -1,6 +1,5 @@
 # Local environment secrets
 .env
-SECRET
 
 # Node.js and TypeScript build output
 node_modules/
