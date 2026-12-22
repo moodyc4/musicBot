@@ -16,7 +16,7 @@ import {
 import { MediaRequestError, resolveSearchCandidates, resolveTracks } from "./media.js";
 import { isDirectMediaRequest, parseSearchReply, SearchSessionManager, type SearchSession } from "./search.js";
 import { GuildQueues } from "./queue.js";
-import { PlaybackManager } from "./playback.js";
+import { countHumanMembers, PlaybackManager } from "./playback.js";
 import { QueuePanelManager } from "./panel.js";
 import { logger } from "./logger.js";
 import { parsePrefixCommand, parseQueuePositions } from "./commands.js";
@@ -71,6 +71,19 @@ client.once(Events.ClientReady, (readyClient) => {
 
 client.on(Events.Error, (error) => {
 	logger.error("Discord client error", error);
+});
+
+client.on(Events.VoiceStateUpdate, (oldState, newState) => {
+	if (oldState.channelId === newState.channelId) return;
+	const affectedChannelIds = new Set([oldState.channelId, newState.channelId]);
+	for (const channelId of affectedChannelIds) {
+		if (!channelId) continue;
+		const channel = newState.guild.channels.cache.get(channelId);
+		const getHumanMemberCount = () => channel?.isVoiceBased()
+			? countHumanMembers(channel.members.values())
+			: 0;
+		playback.updateVoiceChannelOccupancy(newState.guild.id, channelId, getHumanMemberCount(), getHumanMemberCount);
+	}
 });
 
 client.on(Events.MessageCreate, async (message) => {

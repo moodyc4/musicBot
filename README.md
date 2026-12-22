@@ -8,6 +8,7 @@ A Discord guild music bot that accepts URL or search requests, maintains a separ
 - Choose from up to five results with the interactive `'search` command.
 - Playlist resolution, where supported by `yt-dlp`.
 - Per-guild queue isolation, ordered playback, pause, resume, skip, stop, and leave controls.
+- Automatically leave a voice channel after 60 seconds without human members; returning humans cancel the departure.
 - Interactive queue panel with pagination and controls for shuffle, clear, remove, move, and playback.
 - Buffered prefetching for the next track.
 - Permission checks for text and voice channels.

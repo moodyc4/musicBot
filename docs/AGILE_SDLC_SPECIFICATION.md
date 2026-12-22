@@ -1,6 +1,6 @@
 # Agile SDLC Specification: Discord Music Bot
 
-**Status:** Derived from the current implementation (December 21, 2026)  
+**Status:** Derived from the current implementation (December 22, 2026)
 **Project:** `discord-music-bot`  
 **Runtime:** Node.js 22+, TypeScript, Discord.js, Discord voice libraries
 
@@ -76,6 +76,8 @@ The bot listens for Discord message and interaction events. It resolves media th
 - Playback can start, pause, resume, skip, stop, and disconnect.
 - `stop` retains queued tracks.
 - Leaving the voice channel disconnects and clears the playback session state.
+- When no human (non-bot) members remain in the bot's tracked voice channel, a 60-second grace period is scheduled. A human returning cancels it; when it expires, channel occupancy and the active session/channel are checked again before disconnecting. Other bots do not prevent the bot from leaving.
+- Automatic leave uses the existing disconnect cleanup and preserves queued tracks. It does not change explicit `stop` or empty-queue behavior.
 - Playback displays a compact “Now Playing” embed.
 - The next pending track is prefetched with a bounded 384 KiB prefix buffer.
 - If a track or pipeline fails, the bot attempts the next queued track.
@@ -141,6 +143,7 @@ The bot listens for Discord message and interaction events. It resolves media th
 - **FR-3.5:** Leave shall disconnect the voice session.
 - **FR-3.6:** Queue removal shall not remove an unrelated guild's track.
 - **FR-3.7:** Remove commands shall accept one-based pending positions, inclusive ascending ranges, and comma- or whitespace-separated compounds; duplicates shall be deduplicated, and any invalid or out-of-bounds position shall reject the entire request without mutation.
+- **FR-3.8:** When Discord voice-state updates show that no human members remain in the bot's tracked voice channel, the bot shall schedule a 60-second grace period. A human returning during that period shall cancel the pending disconnect; on expiry, the bot shall re-check human occupancy and that the same guild session is still active in the tracked channel before disconnecting. Other bots shall not count as humans or prevent leaving. Automatic leave shall reuse disconnect cleanup and preserve queued tracks without changing `stop` or empty-queue behavior.
 
 ### FR-4: Queue panel
 
@@ -232,6 +235,15 @@ The bot listens for Discord message and interaction events. It resolves media th
 - The update rebuilds from the fetched source and Dockerfile, while `.env` and the `bot-logs` volume remain available.
 - The operator can verify the service with `docker compose ps` and inspect logs with `docker compose logs -f music-bot`.
 - The procedure does not instruct operators to use `docker compose pull` to fetch source; no prebuilt image publishing or CI workflow is specified.
+
+### US-7: Automatically leave an empty voice channel
+
+**As a** bot operator, **I want** the bot to leave after a voice channel has been without human listeners for a grace period, **so that** it does not remain connected unnecessarily.
+
+- A Discord voice-state update that leaves the bot's tracked channel with no human members starts a 60-second grace period; other bots do not prevent the timer.
+- A human returning before the timer expires cancels the pending leave.
+- On expiry, current human occupancy and the active session/channel are checked again; a stale timer does not disconnect a replaced or moved session.
+- Automatic disconnect uses existing cleanup and retains queued tracks. Explicit `stop` and empty-queue behavior remain unchanged.
 
 ## 8. Configuration Requirements
 
@@ -337,7 +349,7 @@ A Discord `createMessageCollector` or `MessageCreate` filter should require an e
 | Commands | Prefix parsing, case handling, ignored messages, `search` command parsing. |
 | Media | Playlist normalization, playable candidate filtering, safe argument handling, stream URL validation, safe errors. |
 | Queue | Guild isolation, order, search URL preservation, remove, clear, shuffle, move, stable IDs, change notifications. |
-| Playback | Now-playing embed fallback and URL validation. |
+| Playback | Now-playing embed fallback and URL validation; automatic leave after 60 seconds without humans, cancellation when a human returns, expiry occupancy/session rechecks, bot exclusion, and stale-session protection. |
 | Prefetch | Bounded buffer, cancellation, streaming, and upstream failures. |
 | Panel | Automatic refresh, inactivity expiry, pagination, selection, and obsolete interactions. |
 | Logging | Timestamp formatting, private permissions, cause logging, and rotation archives. |

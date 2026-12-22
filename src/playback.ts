@@ -71,6 +71,64 @@ interface GuildPlaybackSession {
 	prefetchedPipeline?: PlaybackPipeline;
 }
 
+interface PendingAutoLeave {
+	channelId: string;
+	getHumanMemberCount: () => number;
+	timer: ReturnType<typeof setTimeout>;
+}
+
+export function countHumanMembers(members: Iterable<{ user: { bot: boolean } }>): number {
+	let count = 0;
+	for (const member of members) {
+		if (!member.user.bot) count++;
+	}
+	return count;
+}
+
+export class AutoLeaveController {
+	private readonly pending = new Map<string, PendingAutoLeave>();
+
+	constructor(
+		private readonly isCurrentSession: (guildId: string, channelId: string) => boolean,
+		private readonly disconnect: (guildId: string) => void,
+		private readonly gracePeriodMs = 60_000,
+	) {}
+
+	update(
+		guildId: string,
+		channelId: string,
+		humanMemberCount: number,
+		getHumanMemberCount: () => number = () => humanMemberCount,
+	): void {
+		if (humanMemberCount > 0) {
+			this.cancel(guildId);
+			return;
+		}
+		const existing = this.pending.get(guildId);
+		if (existing?.channelId === channelId) return;
+		this.cancel(guildId);
+
+		const pending: PendingAutoLeave = {
+			channelId,
+			getHumanMemberCount,
+			timer: setTimeout(() => {
+				if (this.pending.get(guildId) !== pending) return;
+				this.pending.delete(guildId);
+				if (this.isCurrentSession(guildId, channelId) && pending.getHumanMemberCount() === 0) this.disconnect(guildId);
+			}, this.gracePeriodMs),
+		};
+		pending.timer.unref?.();
+		this.pending.set(guildId, pending);
+	}
+
+	cancel(guildId: string): void {
+		const pending = this.pending.get(guildId);
+		if (!pending) return;
+		clearTimeout(pending.timer);
+		this.pending.delete(guildId);
+	}
+}
+
 interface PlaybackPipeline {
 	track: QueuedTrack;
 	ytDlp: ChildProcess;
@@ -105,10 +163,15 @@ function supportsLibopus(ffmpegPath: string): boolean {
 export class PlaybackManager {
 	private readonly sessions = new Map<string, GuildPlaybackSession>();
 	private readonly changeListeners = new Set<(guildId: string) => void>();
+	private readonly autoLeave: AutoLeaveController;
 	private readonly ffmpegPath = process.env.FFMPEG_PATH ?? "ffmpeg";
 	private readonly useLibopus = supportsLibopus(this.ffmpegPath);
 
 	constructor(private readonly queues: GuildQueues) {
+		this.autoLeave = new AutoLeaveController(
+			(guildId, channelId) => this.sessions.get(guildId)?.voiceChannelId === channelId,
+			(guildId) => this.disconnect(guildId),
+		);
 		queues.onChange((guildId) => {
 			const session = this.sessions.get(guildId);
 			if (session && !session.starting) this.reconcilePrefetch(session);
@@ -118,6 +181,16 @@ export class PlaybackManager {
 	onChange(listener: (guildId: string) => void): () => void {
 		this.changeListeners.add(listener);
 		return () => this.changeListeners.delete(listener);
+	}
+
+	updateVoiceChannelOccupancy(
+		guildId: string,
+		channelId: string,
+		humanMemberCount: number,
+		getHumanMemberCount?: () => number,
+	): void {
+		if (this.sessions.get(guildId)?.voiceChannelId !== channelId) return;
+		this.autoLeave.update(guildId, channelId, humanMemberCount, getHumanMemberCount);
 	}
 
 	private notifyChanged(guildId: string): void {
@@ -466,6 +539,7 @@ export class PlaybackManager {
 	disconnect(guildId: string): boolean {
 		const session = this.sessions.get(guildId);
 		if (!session) return false;
+		this.autoLeave.cancel(guildId);
 		session.stopped = true;
 		this.cancelActivePipeline(session);
 		this.cancelPrefetchedPipeline(session);
