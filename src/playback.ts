@@ -262,6 +262,11 @@ export class PlaybackManager {
 
 	private createPipeline(session: GuildPlaybackSession, track: QueuedTrack, prefetched = false): PlaybackPipeline | undefined {
 		const guildId = track.queueId;
+		if (typeof track.url !== "string" || !/^https?:\/\//i.test(track.url.trim())) {
+			logger.error(`Cannot start playback for queue item ${guildId}: track URL is missing or invalid.`);
+			void notifySafely(session.notify, "That track has no usable URL; I’ll try the next queued track.");
+			return undefined;
+		}
 		const ytDlpPath = process.env.YTDLP_PATH ?? "yt-dlp";
 		let ytDlp: ChildProcess;
 		try {

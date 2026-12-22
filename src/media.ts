@@ -214,15 +214,10 @@ export async function resolveSearchCandidates(request: string, limit = 5): Promi
 		const id = nonEmptyString(entry.id) ?? "";
 		const title = nonEmptyString(entry.title, entry.fulltitle) ?? "";
 		const author = nonEmptyString(entry.uploader, entry.channel) ?? "";
-		if (!id && !title && !author) return [{ id: "", title: "", author: "" } as Track];
+		if (!id && !title && !author) return [{ id: "", title: "", author: "", url: "" }];
 
 		const url = canonicalUrl(entry);
-		const candidate = { id, title, author } as Track;
-		if (url) {
-			Object.defineProperty(candidate, "url", { value: url, enumerable: false, writable: false, configurable: false });
-		} else {
-			Object.defineProperty(candidate, "url", { value: "", enumerable: false, writable: false, configurable: false });
-		}
+		const candidate: Track = { id, title, author, url: url ?? "" };
 		return [candidate];
 	});
 
