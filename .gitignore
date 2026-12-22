@@ -1,7 +1,6 @@
 # Client secret token
-secret
 .env
-secret.env
+SECRET
 
 # Node.js and TypeScript build output
 node_modules/
