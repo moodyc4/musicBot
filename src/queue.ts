@@ -21,7 +21,7 @@ export class GuildQueues {
 
 	enqueue(guildId: string, tracks: readonly Track[]): number {
 		const queue = this.queues.get(guildId) ?? [];
-		const queued = tracks.map((track) => ({ ...track, queueId: randomUUID() }));
+		const queued = tracks.map((track) => ({ ...track, url: track.url, queueId: randomUUID() }));
 		queue.push(...queued);
 		this.queues.set(guildId, queue);
 		if (queued.length > 0) this.notifyChanged(guildId);

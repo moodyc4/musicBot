@@ -52,7 +52,8 @@ The bot listens for Discord message and interaction events. It resolves media th
 
 - Accepts direct media URLs or search phrases.
 - Uses `yt-dlp --dump-single-json` for metadata resolution.
-- `yt-dlp` defaults to a one-result search for plain search text.
+- `'play <search>` selects and queues the first playable result automatically.
+- `'search <query>` returns up to five playable candidates for interactive selection by number or Discord select menu.
 - Supports playlist entries when supplied as an array of entries.
 - Skips unavailable or unconvertible entries.
 - Uses webpage/original URLs, YouTube IDs, or direct HTTP(S) URLs to represent tracks.
@@ -125,9 +126,11 @@ The bot listens for Discord message and interaction events. It resolves media th
 ### FR-2: Media requests
 
 - **FR-2.1:** `'play` shall require the requester to be in a voice channel.
-- **FR-2.2:** `'play <URL or search>` shall resolve at least one track or return a user-facing media error.
-- **FR-2.3:** The bot shall add all resolved tracks to the requesting guild's queue.
-- **FR-2.4:** `'play` without a request shall start existing queue playback when the requester is in a permitted voice channel.
+- **FR-2.2:** `'play <URL or search>` shall resolve URL/playlist media through the media resolver, or automatically select the first playable text-search result.
+- **FR-2.3:** `'search <query>` shall require a non-empty query, present up to five playable results, and queue only the result selected by the requester.
+- **FR-2.4:** Empty or unusable search results shall return a user-facing message without changing the queue.
+- **FR-2.5:** The bot shall add resolved media to the requesting guild's queue and start playback.
+- **FR-2.6:** `'play` without a request shall start existing queue playback when the requester is in a permitted voice channel.
 
 ### FR-3: Playback
 
@@ -179,11 +182,12 @@ The bot listens for Discord message and interaction events. It resolves media th
 
 ### US-1: Play media
 
-**As a** guild member, **I want** to play a URL or search, **so that** a track can be shared with the voice channel.
+**As a** guild member, **I want** to play a URL, automatically choose a search result, or select a result interactively, **so that** a track can be shared with the voice channel.
 
 - The request comes from a guild member in a permitted voice channel.
 - Processing is acknowledged before resolution completes.
-- Resolved tracks are queued and playback starts.
+- `'play <search>` queues the first playable result; `'search <query>` displays up to five choices and queues only the selected result.
+- Direct URL and playlist requests retain their existing resolution behavior.
 - An empty or invalid request receives a clear response.
 
 ### US-2: Control playback
@@ -268,25 +272,24 @@ The repository evidence identifies the following items that should be addressed 
 2. **No persistent queue or session recovery:** restarting the process loses guild queues and sessions.
 3. **No authorization model:** the implementation does not identify role-based owner or DJ permissions.
 4. **No song duration or end-time metadata:** the current panel shows title and artist but not duration or position.
-5. **Limited media-search behavior:** plain searches resolve only `ytsearch1` unless another form is supplied. The interactive candidate-search design is proposed in section 12 and would replace silent first-result selection.
+5. **External media dependency:** candidate availability and metadata depend on `yt-dlp` and upstream media providers; no live external media integration test is run.
 6. **No automated external media integration test:** tests use fixture executables rather than live services.
 7. **Discord permissions and external executable availability remain deployment concerns.**
 8. **Panel expiry and process restart behavior are in-memory and are not persisted.**
-9. **No interactive search for plain text:** `'play <search>` directly enqueues the first result instead of prompting for selection. **Inferred.**
 
-## 12. Interactive Music Search Proposal
+## 12. Music Search Commands
 
 **Status: Implemented.**
 
 ### 12.1 Purpose and behavior
 
-Plain text in `'play <search>` should retrieve three to five candidates instead of silently using `ytsearch1`. The result must be selectable using a number reply (keyboard/text) and may optionally provide a Discord select menu.
+`'play <search>` automatically queues the first playable candidate. `'search <query>` retrieves up to five candidates and lets the requester choose by number reply or Discord select menu. Direct URLs and playlists submitted to `'play` retain the existing resolver path.
 
-1. Validate the requester’s voice channel and permissions, then acknowledge lookup.
-2. Distinguish direct URLs/playlists from plain search text; preserve the existing `resolveTracks` path for URLs and playlists.
-3. Resolve plain text with `yt-dlp` as `ytsearch5:<request>` and show numbered candidates with title and artist.
-4. Reply with values `1` through `5`, plus `cancel`/`c`. A select menu, if present, delegates to the same selection function.
-5. Enqueue exactly one selected `Track`, connect if needed, and start playback. Cancellation or timeout changes no queue or playback state.
+1. `'play` and `'search` validate the requester’s voice channel and permissions before media lookup; `'search` without a query returns a usage response without lookup.
+2. `'play` distinguishes direct URLs/playlists from text search; URLs and playlists retain the `resolveTracks` path.
+3. Text search resolves with `yt-dlp` as `ytsearch5:<request>` and drops entries without a usable media URL.
+4. `'play <search>` selects the first candidate; `'search` shows numbered candidates and a select menu, with `cancel`/`c` support.
+5. Interactive selection enqueues exactly one candidate, connects if needed, and starts playback. Cancellation, timeout, and no usable results do not enqueue.
 
 ### 12.2 Media API and yt-dlp arguments
 
@@ -308,8 +311,11 @@ A Discord `createMessageCollector` or `MessageCreate` filter should require an e
 
 ### 12.4 Functional acceptance criteria
 
-- A plain search returns at most five candidates; direct URLs and playlists do not trigger the prompt.
-- Replying `3` enqueues only candidate three and starts playback.
+- A plain search returns at most five candidates; direct URLs and playlists submitted to `'play` do not trigger the search prompt.
+- `'search` is query-only; direct media links are directed to `'play`.
+- `'play <search>` enqueues the first playable candidate without a picker prompt.
+- `'search <query>` shows at most five playable candidates; replying `3` or selecting candidate three queues only that candidate and starts playback.
+- Calling `'search` without a query shows usage; no usable results produce a clear message without queue mutation.
 - `cancel` or `c` enqueues nothing.
 - Other users, channels, and guilds cannot select the prompt.
 - Replies after timeout or cancellation are ignored.
@@ -321,16 +327,16 @@ A Discord `createMessageCollector` or `MessageCreate` filter should require an e
 1. Add the pure candidate resolver and fixture tests for `ytsearchN:`, argument safety, normalization, limits, and empty/malformed results.
 2. Add a pure number/text reply parser and tests for valid, cancel, out-of-range, and unrelated input.
 3. Add a guild/channel/requester-scoped session manager with timeout and cleanup tests.
-4. Integrate plain-text detection into `'play`, while retaining URL/playlist behavior.
-5. Optionally add a select menu that calls the same selection function.
+4. Integrate first-result selection into plain-text `'play` and interactive selection into `'search`, while retaining URL/playlist behavior.
+5. Provide both number replies and a select menu for the same selection behavior.
 
 ## 13. Test Coverage Summary
 
 | Area | Verified Behavior |
 |---|---|
-| Commands | Prefix parsing, case handling, ignored messages. |
-| Media | Playlist normalization, safe argument handling, stream URL validation, safe errors. |
-| Queue | Guild isolation, order, remove, clear, shuffle, move, stable IDs, change notifications. |
+| Commands | Prefix parsing, case handling, ignored messages, `search` command parsing. |
+| Media | Playlist normalization, playable candidate filtering, safe argument handling, stream URL validation, safe errors. |
+| Queue | Guild isolation, order, search URL preservation, remove, clear, shuffle, move, stable IDs, change notifications. |
 | Playback | Now-playing embed fallback and URL validation. |
 | Prefetch | Bounded buffer, cancellation, streaming, and upstream failures. |
 | Panel | Automatic refresh, inactivity expiry, pagination, selection, and obsolete interactions. |
@@ -344,7 +350,6 @@ Future work should be sequenced by priority:
 2. Add persistent queue options or a documented restart policy.
 3. Expand integration tests for Discord events and live voice pipelines.
 4. Add track duration, elapsed position, and richer queue metadata.
-5. Implement interactive 3-5 candidate search for plain text `'play` requests, with text-number and optional select-menu selection.
-6. Improve media-source validation and configurable search defaults.
-7. Add health checks and deployable configuration validation.
-8. Add metrics for voice startup, prefetch hit rate, and media failures.
+5. Improve media-source validation and configurable search defaults.
+6. Add health checks and deployable configuration validation.
+7. Add metrics for voice startup, prefetch hit rate, and media failures.

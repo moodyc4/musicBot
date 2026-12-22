@@ -106,6 +106,23 @@ test("resolveSearchCandidates extracts video IDs and titles from various yt-dlp 
 	});
 });
 
+test("search with ytsearchN prefix limits results to N candidates", async () => {
+	const metadata = {
+		entries: [
+			{ id: "video-1", title: "First Result", uploader: "Artist", extractor_key: "Youtube" },
+			{ id: "video-2", title: "Second Result", uploader: "Artist", extractor_key: "Youtube" },
+			{ id: "video-3", title: "Third Result", uploader: "Artist", extractor_key: "Youtube" },
+		],
+	};
+	await withFakeYtDlp(JSON.stringify(metadata), async () => {
+		const candidates = await resolveSearchCandidates("ytsearch2:search text");
+		assert.deepEqual(candidates, [
+			{ id: "video-1", title: "First Result", author: "Artist", url: "https://www.youtube.com/watch?v=video-1" },
+			{ id: "video-2", title: "Second Result", author: "Artist", url: "https://www.youtube.com/watch?v=video-2" },
+		]);
+	});
+});
+
 test("search with malformed or empty results is handled gracefully", async () => {
 	await withFakeYtDlp("[]", async () => {
 		const candidates = await resolveSearchCandidates("search text");
@@ -113,7 +130,7 @@ test("search with malformed or empty results is handled gracefully", async () =>
 	});
 	await withFakeYtDlp("[{}]", async () => {
 		const candidates = await resolveSearchCandidates("search text");
-		assert.deepEqual(candidates, [{ id: "", title: "", author: "", url: "" }]);
+		assert.deepEqual(candidates, []);
 	});
 });
 

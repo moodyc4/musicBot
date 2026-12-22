@@ -214,11 +214,14 @@ export async function resolveSearchCandidates(request: string, limit = 5): Promi
 		const id = nonEmptyString(entry.id) ?? "";
 		const title = nonEmptyString(entry.title, entry.fulltitle) ?? "";
 		const author = nonEmptyString(entry.uploader, entry.channel) ?? "";
-		if (!id && !title && !author) return [{ id: "", title: "", author: "", url: "" }];
-
 		const url = canonicalUrl(entry);
-		const candidate: Track = { id, title, author, url: url ?? "" };
-		return [candidate];
+		if (!url) return [];
+		return [{
+			id,
+			title: title || "Untitled track",
+			author: author || "Unknown artist",
+			url,
+		}];
 	});
 
 	return candidates;

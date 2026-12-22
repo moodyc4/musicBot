@@ -4,8 +4,9 @@ A Discord guild music bot that accepts URL or search requests, maintains a separ
 
 ## Features
 
-- Queue URL or `yt-dlp` search requests with the `'` command prefix.
-- Search and playlist resolution, where supported by `yt-dlp`.
+- Queue direct URLs and automatically play the first result for text searches with the `'play` command.
+- Choose from up to five results with the interactive `'search` command.
+- Playlist resolution, where supported by `yt-dlp`.
 - Per-guild queue isolation, ordered playback, pause, resume, skip, stop, and leave controls.
 - Interactive queue panel with pagination and controls for shuffle, clear, remove, move, and playback.
 - Buffered prefetching for the next track.
@@ -17,7 +18,8 @@ A Discord guild music bot that accepts URL or search requests, maintains a separ
 | Command | Aliases | Purpose |
 |---|---|---|
 | `'help` |  | Show available commands. |
-| `'play <URL or search>` | `'p`, `'a`, `'add` | Resolve and queue media; starts playback when connected. |
+| `'play <URL or search>` | `'p`, `'a`, `'add` | Play a URL/playlist or automatically queue the first text-search result. |
+| `'search <query>` |  | Show up to five search results; choose by number or select menu to queue and play. |
 | `'join` | `'j` | Join the user's current voice channel. |
 | `'leave` |  | Disconnect from voice. |
 | `'skip` | `'s`, `'sk` | Skip the current track. |

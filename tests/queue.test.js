@@ -18,6 +18,15 @@ test("queues preserve order and remain isolated by guild", () => {
 	assert.equal(queues.size("guild-a"), 0);
 });
 
+test("enqueue preserves a non-enumerable search candidate URL", () => {
+	const candidate = { id: "video-1", title: "Search result", author: "Test artist" };
+	Object.defineProperty(candidate, "url", { value: "https://example.com/search-result", enumerable: false });
+	const queues = new GuildQueues();
+
+	queues.enqueue("guild-a", [candidate]);
+	assert.equal(queues.list("guild-a")[0].url, "https://example.com/search-result");
+});
+
 test("removeAt removes only valid zero-based positions", () => {
 	const queues = new GuildQueues();
 	queues.enqueue("guild-a", [track("one"), track("two"), track("three")]);

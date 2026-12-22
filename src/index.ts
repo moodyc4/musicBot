@@ -168,7 +168,8 @@ client.on(Events.MessageCreate, async (message) => {
 		case "help":
 			await notify([
 				"**Music bot commands** (prefix: `'`)",
-				"`'play <URL or search>` (`'p`, `'a`, `'add`) — queue and play tracks",
+				"`'play <URL or search>` (`'p`, `'a`, `'add`) — play a URL or automatically choose the first search result",
+				"`'search <query>` — choose a track from search results",
 				"`'join` (`'j`) / `'leave` — connect or disconnect",
 				"`'skip` (`'s`, `'sk`), `'pause`, `'resume`, `'stop` — playback controls",
 				"`'queue` (`'q`) — open the interactive queue panel",
@@ -178,7 +179,12 @@ client.on(Events.MessageCreate, async (message) => {
 		case "play":
 		case "p":
 		case "a":
-		case "add": {
+		case "add":
+		case "search": {
+			if (normalizedCommand === "search" && !request) {
+				await notify("Usage: `'search <query>`.");
+				return;
+			}
 			if (!voiceChannel) {
 				await notify("You need to be in a voice channel first.");
 				return;
@@ -189,9 +195,29 @@ client.on(Events.MessageCreate, async (message) => {
 				return;
 			}
 			if (request) {
+				if (normalizedCommand === "search" && isDirectMediaRequest(request)) {
+					await notify("`'search` accepts search text only. Use `'play <URL>` for direct media links.");
+					return;
+				}
 				await notify("**Processing...**");
-				if (!isDirectMediaRequest(request)) {
-					const candidates = await resolveSearchCandidates(request, 5);
+				if (normalizedCommand === "search" || !isDirectMediaRequest(request)) {
+					const candidates = (await resolveSearchCandidates(request, 5)).filter((candidate) => candidate.url.trim().length > 0);
+					if (candidates.length === 0) {
+						await notify("No playable search results were found. Try a different query.");
+						return;
+					}
+					if (normalizedCommand !== "search") {
+						const candidate = candidates[0]!;
+						const startupStartedAt = performance.now();
+						await playback.connect(guildId, voiceChannel.id, voiceChannel.guild.voiceAdapterCreator, notify);
+						logger.info(`Voice connection became ready in ${Math.round(performance.now() - startupStartedAt)} ms.`);
+						const queueLength = queues.enqueue(guildId, [candidate]);
+						playback.start(guildId);
+						await notify(`Added **${candidate.title}** — ${candidate.author} to this server’s queue (${queueLength} pending).`);
+						await panels.refresh(guildId, message.channel);
+						return;
+					}
+
 					const content = candidates.map((candidate, index) => `**${index + 1}.** ${candidate.author} — ${candidate.title}`).join("\n") + "\n\nReply with a number or `cancel`/`c`.";
 					const options = candidates.map((candidate, index) =>
 						new StringSelectMenuOptionBuilder()
@@ -206,11 +232,17 @@ client.on(Events.MessageCreate, async (message) => {
 						.setCustomId(`search:v1:${session.id}:select`)
 						.setPlaceholder("Choose a track")
 						.addOptions(options);
-					const prompt = await message.reply({
-						content,
-						allowedMentions: { parse: [] },
-						components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)],
-					});
+					let prompt;
+					try {
+						prompt = await message.reply({
+							content,
+							allowedMentions: { parse: [] },
+							components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)],
+						});
+					} catch (error) {
+						searchSessions.dispose(guildId, message.channelId, message.author.id);
+						throw error;
+					}
 					searchSessions.setPromptMessage(session, prompt.id);
 					return;
 				}
