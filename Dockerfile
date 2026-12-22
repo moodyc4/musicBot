@@ -35,6 +35,9 @@ RUN apt-get update \
 	&& unzip /tmp/deno.zip deno -d /usr/local/bin \
 	&& chmod 0755 /usr/local/bin/deno \
 	&& rm -f /tmp/deno.zip \
+	&& yt-dlp --version \
+	&& deno --version \
+	&& ffmpeg -version >/dev/null \
 	&& apt-get purge -y --auto-remove curl unzip \
 	&& rm -rf /var/lib/apt/lists/*
 

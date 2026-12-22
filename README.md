@@ -76,11 +76,11 @@ The production image uses Node.js 22 on Debian Bookworm, installs `yt-dlp`, Deno
 1. Install Docker Engine and the Docker Compose plugin on the Debian server.
 2. Copy or clone this project onto the server, then create the private environment file:
 
-   ```sh
-   cp .env.example .env
+   ```dotenv
+   DISCORD_TOKEN=<bot-token>
    ```
 
-   Edit `.env` and set `DISCORD_TOKEN` to the bot token. Do not commit or share this file.
+   Do not commit or share this file.
 
 3. Build and start the bot:
 
