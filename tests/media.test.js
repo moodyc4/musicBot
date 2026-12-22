@@ -100,8 +100,8 @@ test("resolveSearchCandidates extracts video IDs and titles from various yt-dlp 
 	await withFakeYtDlp(JSON.stringify(metadata), async () => {
 		const candidates = await resolveSearchCandidates("search text");
 		assert.deepEqual(candidates, [
-			{ id: "video-1", title: "First Result", author: "Artist" },
-			{ id: "video-2", title: "Second Result", author: "Artist" },
+			{ id: "video-1", title: "First Result", author: "Artist", url: "https://www.youtube.com/watch?v=video-1" },
+			{ id: "video-2", title: "Second Result", author: "Artist", url: "https://www.youtube.com/watch?v=video-2" },
 		]);
 	});
 });
@@ -117,8 +117,8 @@ test("search with ytsearchN prefix limits results to N candidates", async () => 
 	await withFakeYtDlp(JSON.stringify(metadata), async () => {
 		const candidates = await resolveSearchCandidates("ytsearch2:search text");
 		assert.deepEqual(candidates, [
-			{ id: "video-1", title: "First Result", author: "Artist" },
-			{ id: "video-2", title: "Second Result", author: "Artist" },
+			{ id: "video-1", title: "First Result", author: "Artist", url: "https://www.youtube.com/watch?v=video-1" },
+			{ id: "video-2", title: "Second Result", author: "Artist", url: "https://www.youtube.com/watch?v=video-2" },
 		]);
 	});
 });
@@ -130,7 +130,7 @@ test("search with malformed or empty results is handled gracefully", async () =>
 	});
 	await withFakeYtDlp("[{}]", async () => {
 		const candidates = await resolveSearchCandidates("search text");
-		assert.deepEqual(candidates, [{ id: "", title: "", author: "" }]);
+		assert.deepEqual(candidates, []);
 	});
 });
 
@@ -150,8 +150,8 @@ test("resolveSearchCandidates normalizes up to five candidates and uses ytsearch
 		await withFakeYtDlp(JSON.stringify(metadata), async () => {
 			const tracks = await resolveSearchCandidates("literal; $(do-not-run)");
 			assert.deepEqual(tracks, [
-				{ id: "video-1", title: "First", author: "Artist 1" },
-				{ id: "", title: "Second", author: "Artist 2" },
+				{ id: "video-1", title: "First", author: "Artist 1", url: "https://www.youtube.com/watch?v=video-1" },
+				{ id: "", title: "Second", author: "Artist 2", url: "https://example.com/second" },
 			]);
 		});
 		const args = JSON.parse(await readFile(argsPath, "utf8"));

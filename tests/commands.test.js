@@ -13,6 +13,11 @@ test("prefix command names are case-insensitive while arguments retain case", ()
 		argumentParts: ["2"],
 		request: "2",
 	});
+	assert.deepEqual(parsePrefixCommand("'SEARCH Pink Floyd"), {
+		command: "search",
+		argumentParts: ["Pink", "Floyd"],
+		request: "Pink Floyd",
+	});
 });
 
 test("prefix parser ignores messages without a prefix or command", () => {
