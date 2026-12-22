@@ -1,4 +1,4 @@
-# Client secret token
+# Local environment secrets
 .env
 SECRET
 

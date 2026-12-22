@@ -21,7 +21,7 @@ import { QueuePanelManager } from "./panel.js";
 import { logger } from "./logger.js";
 import { parsePrefixCommand, parseQueuePositions } from "./commands.js";
 
-config({ path: [".env", "secret.env"] });
+config({ path: ".env" });
 
 const token = process.env.DISCORD_TOKEN;
 
