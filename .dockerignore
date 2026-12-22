@@ -1,6 +1,6 @@
 .git
 .env
-secret.env
+SECRET
 node_modules
 dist
 logs
