@@ -46,7 +46,7 @@ Queue removal targets pending tracks only (not the currently playing track). Rep
 
 2. Create a Discord application and bot, invite it to the guild, and grant the required channel permissions.
 
-3. Configure environment variables in `.env` or `secret.env`:
+3. Configure environment variables in `.env`:
 
    ```dotenv
    DISCORD_TOKEN=<bot-token>
@@ -74,11 +74,13 @@ For development, run `npm run dev`.
 The production image uses Node.js 22 on Debian Bookworm, installs `yt-dlp`, Deno, and FFmpeg, runs the bot as an unprivileged user, and stores rotated logs in a named Docker volume. The image build runs `npm test`; the runtime image contains only production Node dependencies and compiled output.
 
 1. Install Docker Engine and the Docker Compose plugin on the Debian server.
-2. Copy or clone this project onto the server, then create the private environment file:
+2. Copy or clone this project onto the server, then create `.env` from the example file:
 
-   ```dotenv
-   DISCORD_TOKEN=<bot-token>
+   ```sh
+   cp .env.example .env
    ```
+
+   Edit `.env` and set `DISCORD_TOKEN` to your bot token.
 
    Do not commit or share this file.
 
