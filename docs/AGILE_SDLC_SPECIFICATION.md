@@ -13,6 +13,7 @@ The Discord Music Bot provides shared audio playback in Discord guild voice chan
 3. Provide both prefix-command and interactive queue-panel controls.
 4. Produce useful playback, permission, and failure responses.
 5. Preserve pending tracks if playback is stopped or a single track fails.
+6. Support a reproducible Docker server deployment built from a Git checkout, with configuration and logs retained across container recreation.
 
 This specification describes implemented behavior. Requirements marked **Inferred** are recommendations or interpretations that are not explicitly defined in code or tests.
 
@@ -104,6 +105,15 @@ The bot listens for Discord message and interaction events. It resolves media th
 - Log files are created with private permissions.
 - Active logs rotate above 5 MiB and retain three archive levels.
 
+### 4.8 Docker server deployment and operations
+
+- The documented server deployment uses a Git clone of the project and builds the image locally from the checkout using `docker compose up -d --build`.
+- Initial setup requires Docker Engine and the Docker Compose plugin, a server-side `.env` containing `DISCORD_TOKEN`, and the same build-and-start command.
+- To update an existing deployment, the operator runs `git pull --ff-only` from the project checkout, followed by `docker compose up -d --build`. This fetches the latest source and Dockerfile, rebuilds the image, and recreates the bot container.
+- The `.env` file and named `bot-logs` volume are retained when the container is recreated. `docker compose ps` and `docker compose logs -f music-bot` are the documented status and log checks.
+- `docker compose pull` only downloads prebuilt images; it does not fetch repository source or a Dockerfile. The documented workflow builds from the Git checkout and does not rely on a prebuilt image registry or CI publishing workflow.
+- The service has an `unless-stopped` restart policy, publishes no inbound ports, and requires outbound connectivity to Discord and media providers, including UDP for Discord voice.
+
 ## 5. Functional Requirements
 
 ### FR-1: Command handling
@@ -143,6 +153,15 @@ The bot listens for Discord message and interaction events. It resolves media th
 
 - **FR-5.1:** The bot shall emit logs for startup, media lookup, voice connection, playback, panel failures, and uncaught errors.
 - **FR-5.2:** The bot shall rotate and bound log storage.
+
+### FR-6: Docker deployment operations
+
+- **FR-6.1:** The deployment procedure shall use a Git clone on the server so source and Dockerfile updates can be fetched with `git pull --ff-only`.
+- **FR-6.2:** Initial deployment shall build and start the service with `docker compose up -d --build`.
+- **FR-6.3:** Updating an existing deployment shall run `git pull --ff-only` followed by `docker compose up -d --build` from the project checkout, rebuilding from the updated source and Dockerfile.
+- **FR-6.4:** Container recreation shall retain the server's `.env` file and the persistent `bot-logs` volume.
+- **FR-6.5:** Operators shall be able to check service status and follow application logs using `docker compose ps` and `docker compose logs -f music-bot`.
+- **FR-6.6:** Documentation shall distinguish fetching source from pulling a prebuilt image: `docker compose pull` does not fetch source code or a Dockerfile.
 
 ## 6. Non-Functional Requirements
 
@@ -200,6 +219,16 @@ The bot listens for Discord message and interaction events. It resolves media th
 - Errors contain timestamps and relevant context.
 - Logs rotate and preserve bounded archives.
 
+### US-6: Update the Docker server deployment
+
+**As a** bot operator, **I want** to update the server from its Git checkout and rebuild the container, **so that** the deployment uses the latest project source without losing configuration or persisted logs.
+
+- Initial setup clones the repository, configures `.env`, and runs `docker compose up -d --build`.
+- An update runs `git pull --ff-only` and then `docker compose up -d --build` from the checkout.
+- The update rebuilds from the fetched source and Dockerfile, while `.env` and the `bot-logs` volume remain available.
+- The operator can verify the service with `docker compose ps` and inspect logs with `docker compose logs -f music-bot`.
+- The procedure does not instruct operators to use `docker compose pull` to fetch source; no prebuilt image publishing or CI workflow is specified.
+
 ## 8. Configuration Requirements
 
 | Variable | Required | Default | Purpose |
@@ -219,6 +248,8 @@ The bot listens for Discord message and interaction events. It resolves media th
 - Track availability and playback compatibility depend on external media services and `yt-dlp` support.
 - Guild members interact through text channels and may control playback regardless of shared voice membership. **Inferred.**
 - Queue panel expiration inactivity is reset by queue activity and panel refresh activity.
+- Docker server operators maintain a Git clone of the project and run deployment/update commands from that checkout. The current documented deployment builds locally; it does not assume a GHCR image or CI image-publishing workflow.
+- The server's `.env` file is kept outside the image build/recreation lifecycle, and the named `bot-logs` volume is retained unless explicitly removed.
 
 ## 10. Constraints
 

@@ -74,7 +74,7 @@ For development, run `npm run dev`.
 The production image uses Node.js 22 on Debian Bookworm, installs `yt-dlp`, Deno, and FFmpeg, runs the bot as an unprivileged user, and stores rotated logs in a named Docker volume. The image build runs `npm test`; the runtime image contains only production Node dependencies and compiled output.
 
 1. Install Docker Engine and the Docker Compose plugin on the Debian server.
-2. Copy or clone this project onto the server, then create `.env` from the example file:
+2. Clone this project onto the server, then create `.env` from the example file. A Git clone is required for the update procedure below; a plain file copy cannot be updated with `git pull`.
 
    ```sh
    cp .env.example .env
@@ -97,7 +97,16 @@ The production image uses Node.js 22 on Debian Bookworm, installs `yt-dlp`, Deno
    docker compose logs -f music-bot
    ```
 
-Stop it with `docker compose down`. The `unless-stopped` restart policy brings the bot back after a container or server restart. Log files persist in the `bot-logs` volume; remove that volume only if you also want to delete the logs. Rebuild after updating the project with `docker compose up -d --build`.
+To update an existing server deployment, run these commands from the project checkout on the server:
+
+```sh
+git pull --ff-only
+docker compose up -d --build
+```
+
+The first command fetches the latest source and Dockerfile from GitHub. The second rebuilds the image and recreates the bot container. Your server's `.env` and the persistent `bot-logs` volume are kept. Check the update with `docker compose ps` and `docker compose logs -f music-bot`.
+
+`docker compose pull` does not fetch source code or a Dockerfile; it only downloads a prebuilt container image. This deployment builds locally from the Git checkout, so use the update commands above. Stop it with `docker compose down`. The `unless-stopped` restart policy brings the bot back after a container or server restart. Log files persist in the `bot-logs` volume; remove that volume only if you also want to delete the logs.
 
 No inbound port is published. The server/container needs outbound access to Discord and media providers, including UDP traffic for Discord voice. Queues and active playback are in memory and will not survive a restart. Optional `YTDLP_COOKIES` files must be mounted into the container separately and the variable must point to their in-container path.
 
