@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { MediaRequestError, playbackYtDlpArgs, resolveSearchCandidates, resolveStreamUrl, resolveTracks } from "../dist/media.js";
+import { classifyYtDlpError, MediaRequestError, playbackYtDlpArgs, resolveSearchCandidates, resolveStreamUrl, resolveTracks, sanitizeYtDlpDetails, ytDlpErrorMessage } from "../dist/media.js";
 
 async function withFakeYtDlp(output, run) {
 	const directory = await mkdtemp(join(tmpdir(), "music-bot-test-"));
@@ -22,6 +22,29 @@ async function withFakeYtDlp(output, run) {
 		else process.env.YTDLP_PATH = previousExecutable;
 		if (previousOutput === undefined) delete process.env.YTDLP_TEST_OUTPUT;
 		else process.env.YTDLP_TEST_OUTPUT = previousOutput;
+		await rm(directory, { recursive: true, force: true });
+	}
+}
+
+async function withFailingYtDlp(stderr, run) {
+	const directory = await mkdtemp(join(tmpdir(), "music-bot-error-test-"));
+	const executable = join(directory, "yt-dlp-fixture");
+	const previousExecutable = process.env.YTDLP_PATH;
+	const previousStderr = process.env.YTDLP_TEST_STDERR;
+	try {
+		await writeFile(executable, `#!/usr/bin/env node
+process.stderr.write(process.env.YTDLP_TEST_STDERR ?? "");
+process.exit(1);
+`);
+		await chmod(executable, 0o755);
+		process.env.YTDLP_PATH = executable;
+		process.env.YTDLP_TEST_STDERR = stderr;
+		await run();
+	} finally {
+		if (previousExecutable === undefined) delete process.env.YTDLP_PATH;
+		else process.env.YTDLP_PATH = previousExecutable;
+		if (previousStderr === undefined) delete process.env.YTDLP_TEST_STDERR;
+		else process.env.YTDLP_TEST_STDERR = previousStderr;
 		await rm(directory, { recursive: true, force: true });
 	}
 }
@@ -181,5 +204,46 @@ test("resolveSearchCandidates rejects empty, malformed, and result-free searches
 	});
 	await withFakeYtDlp(JSON.stringify({ entries: [null] }), async () => {
 		assert.deepEqual(await resolveSearchCandidates("query"), []);
+	});
+});
+
+test("yt-dlp failures are classified without exposing raw upstream details", async () => {
+	const cases = [
+		["Sign in to confirm your age", "AGE_RESTRICTED"],
+		["Sign in to confirm you're not a bot", "BOT_CHECK"],
+		["LOGIN REQUIRED: use a valid account", "LOGIN_REQUIRED"],
+		["HTTP Error 429: Too Many Requests", "RATE_LIMITED"],
+		["HTTP Error 403: Forbidden", "FORBIDDEN"],
+		["This video is private", "UNAVAILABLE"],
+		["The video is not available in your country", "GEO_RESTRICTED"],
+		["Premiere is not active yet", "LIVE_UNAVAILABLE"],
+		["Unable to download webpage: Connection refused", "NETWORK_ERROR"],
+		["Unsupported URL", "UNSUPPORTED"],
+	];
+	for (const [details, code] of cases) {
+		assert.equal(classifyYtDlpError(details), code);
+		assert.doesNotMatch(ytDlpErrorMessage(code), /https?:\/\//);
+	}
+
+	const secret = "ERROR https://example.com/watch?v=secret Authorization: Bearer abc123 Cookie=secret";
+	assert.equal(sanitizeYtDlpDetails(secret).includes("Bearer abc123"), false);
+	assert.equal(sanitizeYtDlpDetails(secret).includes("https://"), false);
+
+	await withFailingYtDlp("Sign in to confirm your age", async () => {
+		await assert.rejects(resolveTracks("age-gated"), (error) => {
+			assert.ok(error instanceof MediaRequestError);
+			assert.equal(error.code, "AGE_RESTRICTED");
+			assert.match(error.message, /age-restricted/);
+			return true;
+		});
+	});
+
+	await withFailingYtDlp("Sign in to confirm you're not a bot", async () => {
+		await assert.rejects(resolveStreamUrl("https://example.com/watch"), (error) => {
+			assert.ok(error instanceof MediaRequestError);
+			assert.equal(error.code, "BOT_CHECK");
+			assert.match(error.message, /automated client/);
+			return true;
+		});
 	});
 });

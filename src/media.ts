@@ -7,11 +7,73 @@ export interface Track {
 	url: string;
 }
 
+export type YtDlpErrorCode =
+	| "EXE_NOT_FOUND"
+	| "TIMEOUT"
+	| "AGE_RESTRICTED"
+	| "LOGIN_REQUIRED"
+	| "BOT_CHECK"
+	| "RATE_LIMITED"
+	| "FORBIDDEN"
+	| "UNAVAILABLE"
+	| "GEO_RESTRICTED"
+	| "LIVE_UNAVAILABLE"
+	| "NETWORK_ERROR"
+	| "UNSUPPORTED"
+	| "INVALID_OUTPUT"
+	| "UNKNOWN";
+
 export class MediaRequestError extends Error {
-	constructor(message: string, options?: ErrorOptions) {
+	readonly code: YtDlpErrorCode;
+
+	constructor(message: string, options?: ErrorOptions & { code?: YtDlpErrorCode }) {
 		super(message, options);
 		this.name = "MediaRequestError";
+		this.code = options?.code ?? "UNKNOWN";
 	}
+}
+
+export function classifyYtDlpError(details: string): YtDlpErrorCode {
+	const text = details.toLowerCase();
+	if (/age[- ]restricted|age restriction|confirm (?:your )?age|age verification/.test(text)) return "AGE_RESTRICTED";
+	if (/sign in.*(?:not a bot|bot)|not a bot|automated requests?|please (?:check|confirm).*browser|client.*(?:reject|denied|blocked)|http error 403.*(?:bot|client)/.test(text)) return "BOT_CHECK";
+	if (/login required|log.?in (?:to|and)|sign in (?:to|and)|cookies.*(?:logged|login)|authentication required|private video.*(?:login|sign)|members-only/.test(text)) return "LOGIN_REQUIRED";
+	if (/http error 429|too many requests|rate.?limit/.test(text)) return "RATE_LIMITED";
+	if (/http error 403|403 forbidden|forbidden|permission denied|access denied|not authorized|unauthorized/.test(text)) return "FORBIDDEN";
+	if (/geo.?restricted|not available in (?:your|this) (?:country|region)|blocked in (?:your|this)|geo[- ]blocking/.test(text)) return "GEO_RESTRICTED";
+	if (/livestream.*(?:unavailable|not started|not active)|(?:premiere|live).*(?:not started|offline|unavailable|not active)/.test(text)) return "LIVE_UNAVAILABLE";
+	if (/private video|video is private|video unavailable|content unavailable|removed by the uploader|deleted|private playlist|this video is no longer available|this content is unavailable/.test(text)) return "UNAVAILABLE";
+	if (/timed? out|timeout|etimedout|connection reset|network is unreachable|couldn.t resolve|name or service not known|temporary failure in name resolution|tls|ssl.*(?:error|handshake)|connection refused|econnrefused|en?e?t?unreach/.test(text)) return "NETWORK_ERROR";
+	if (/unsupported url|no supported formats|no suitable formats|could not extract|unable to download webpage|unsupported site|cannot find.*extractor/.test(text)) return "UNSUPPORTED";
+	return "UNKNOWN";
+}
+
+export function ytDlpErrorMessage(code: YtDlpErrorCode): string {
+	switch (code) {
+		case "EXE_NOT_FOUND": return "yt-dlp is not installed or could not be found. Install it or set YTDLP_PATH.";
+		case "TIMEOUT": return "The media lookup timed out. Please try again.";
+		case "AGE_RESTRICTED": return "This media is age-restricted. Configure yt-dlp cookies for an authorized account or choose another track.";
+		case "LOGIN_REQUIRED": return "This media requires an authenticated account. Configure YTDLP_COOKIES or YTDLP_COOKIES_FROM_BROWSER.";
+		case "BOT_CHECK": return "YouTube rejected the automated client. Configure a valid yt-dlp cookies file or update yt-dlp and try again.";
+		case "RATE_LIMITED": return "YouTube is rate-limiting requests. Wait a moment and try again.";
+		case "FORBIDDEN": return "YouTube or the media host denied access (HTTP 403). Configure valid cookies or try another track.";
+		case "UNAVAILABLE": return "That media is private, deleted, or unavailable.";
+		case "GEO_RESTRICTED": return "That media is blocked in this region or by the configured network.";
+		case "LIVE_UNAVAILABLE": return "That livestream is unavailable or has not started yet.";
+		case "NETWORK_ERROR": return "Could not reach the media host. Check network and DNS connectivity, then try again.";
+		case "UNSUPPORTED": return "yt-dlp does not support this URL or could not find a playable media format.";
+		case "INVALID_OUTPUT": return "yt-dlp returned invalid media information. Try a different URL or search phrase.";
+		default: return "yt-dlp could not process that media. Check the URL/search and try again.";
+	}
+}
+
+export function sanitizeYtDlpDetails(details: string, limit = 400): string {
+	return details
+		.replace(/https?:\/\/[^\s]+/gi, "<redacted-url>")
+		.replace(/(?:cookie|authorization|x-goog-authuser|bearer)\s*[=:]\s*[^\s,;]+/gi, "<redacted-auth>")
+		.replace(/\s+/g, " ")
+		.trim()
+		.slice(0, limit);
 }
 
 type YtDlpEntry = {
@@ -68,15 +130,21 @@ function runYtDlp(args: string[]): Promise<string> {
 			if (error) {
 				const processError = error as NodeJS.ErrnoException;
 				if (processError.code === "ENOENT") {
-					reject(new MediaRequestError("yt-dlp is not installed or could not be found. Install it or set YTDLP_PATH."));
+					reject(new MediaRequestError(ytDlpErrorMessage("EXE_NOT_FOUND"), { code: "EXE_NOT_FOUND", cause: error }));
 					return;
 				}
 				if (processError.code === "ETIMEDOUT") {
-					reject(new MediaRequestError("The media lookup timed out. Please try again."));
+					reject(new MediaRequestError(ytDlpErrorMessage("TIMEOUT"), { code: "TIMEOUT", cause: error }));
 					return;
 				}
-				const details = stderr.trim().replace(/\s+/g, " ").slice(0, 400);
-				reject(new MediaRequestError("yt-dlp could not process that media. Check the URL/search and try again.", {
+
+				const rawDetails = [stderr, stdout].filter((value) => value?.trim()).join("\n");
+				const details = sanitizeYtDlpDetails(rawDetails, 400);
+				const processNetworkCode = /^E(?:CONNREFUSED|CONNRESET|HOSTUNREACH|NETUNREACH|TIMEDOUT|AI_AGAIN)$/i.test(processError.code ?? "")
+					|| /^(?:EAI_AGAIN|ENETUNREACH|EHOSTUNREACH)$/i.test(processError.code ?? "");
+				const code = processNetworkCode ? "NETWORK_ERROR" : classifyYtDlpError(details || processError.message);
+				reject(new MediaRequestError(ytDlpErrorMessage(code), {
+					code,
 					cause: details ? new Error(details, { cause: error }) : error,
 				}));
 				return;
@@ -139,7 +207,7 @@ export async function resolveTracks(request: string): Promise<Track[]> {
 	try {
 		result = JSON.parse(output) as YtDlpResult;
 	} catch {
-		throw new MediaRequestError("yt-dlp returned invalid media information. Try a different URL or search phrase.");
+		throw new MediaRequestError(ytDlpErrorMessage("INVALID_OUTPUT"), { code: "INVALID_OUTPUT" });
 	}
 
 	const tracks = Array.isArray(result.entries)
@@ -150,7 +218,7 @@ export async function resolveTracks(request: string): Promise<Track[]> {
 		})
 		: [toTrack(result, normalizedRequest)].filter((track): track is Track => track !== undefined);
 
-	if (tracks.length === 0) throw new MediaRequestError("No playable tracks were found for that request.");
+	if (tracks.length === 0) throw new MediaRequestError("No playable tracks were found for that request.", { code: "UNAVAILABLE" });
 	return tracks;
 }
 
@@ -169,7 +237,7 @@ export async function resolveStreamUrl(trackUrl: string): Promise<string> {
 	]);
 	const streamUrl = output.trim().split(/\r?\n/, 1)[0];
 	if (!streamUrl || (!streamUrl.startsWith("https://") && !streamUrl.startsWith("http://"))) {
-		throw new MediaRequestError("yt-dlp could not find an audio stream for this track.");
+		throw new MediaRequestError("yt-dlp could not find an audio stream for this track.", { code: "INVALID_OUTPUT" });
 	}
 	return streamUrl;
 }
@@ -199,7 +267,7 @@ export async function resolveSearchCandidates(request: string, limit = 5): Promi
 	try {
 		parsed = JSON.parse(output);
 	} catch {
-		throw new MediaRequestError("yt-dlp returned invalid media information. Try a different search phrase.");
+		throw new MediaRequestError(ytDlpErrorMessage("INVALID_OUTPUT"), { code: "INVALID_OUTPUT" });
 	}
 
 	let entries: YtDlpEntry[];

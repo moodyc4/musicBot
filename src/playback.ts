@@ -13,7 +13,7 @@ import {
 	type AudioPlayer,
 } from "@discordjs/voice";
 import { EmbedBuilder, type MessageCreateOptions } from "discord.js";
-import { playbackYtDlpArgs } from "./media.js";
+import { classifyYtDlpError, playbackYtDlpArgs, sanitizeYtDlpDetails, ytDlpErrorMessage } from "./media.js";
 import type { Track } from "./media.js";
 import { GuildQueues, type QueuedTrack } from "./queue.js";
 import { logger } from "./logger.js";
@@ -413,8 +413,8 @@ export class PlaybackManager {
 		const isActive = session.activePipeline === pipeline;
 		const isPrefetched = session.prefetchedPipeline === pipeline;
 		if (!isActive && !isPrefetched) return;
-		const stderr = pipeline.ffmpegStderr || pipeline.ytDlpStderr;
-		const details = stderr.trim().replace(/https?:\/\/[^\s]+/gi, "<redacted-stream-url>").replace(/\s+/g, " ").slice(-1200);
+		const stderr = pipeline.ytDlpStderr || pipeline.ffmpegStderr;
+		const details = sanitizeYtDlpDetails(stderr, 1200);
 		logger.error(`${message} in guild ${session.connection.joinConfig.guildId}${details ? `: ${details}` : ""}`, error);
 		if (!isActive) {
 			pipeline.buffer.cancel();
@@ -426,7 +426,9 @@ export class PlaybackManager {
 		if (this.sessions.get(session.connection.joinConfig.guildId) === session && !session.stopped) {
 			void notifySafely(session.notify, (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT"
 				? "FFmpeg or yt-dlp isn’t installed or couldn’t be found. Check the configured executable paths."
-				: "Playback failed; I’ll try the next queued track.");
+				: pipeline.ytDlpStderr
+					? ytDlpPlaybackErrorMessage(pipeline.ytDlpStderr)
+					: "Playback failed; I’ll try the next queued track.");
 			session.player.stop(true);
 		}
 	}
@@ -550,4 +552,10 @@ export class PlaybackManager {
 		return true;
 	}
 
+}
+
+export function ytDlpPlaybackErrorMessage(details: string): string {
+	const code = classifyYtDlpError(details);
+	if (code === "UNKNOWN") return "Playback failed; I’ll try the next queued track.";
+	return `${ytDlpErrorMessage(code)} I’ll try the next queued track.`;
 }
