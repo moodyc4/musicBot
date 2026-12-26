@@ -124,17 +124,6 @@ test("search with ytsearchN prefix limits results to N candidates", async () => 
 	});
 });
 
-test("search with malformed or empty results is handled gracefully", async () => {
-	await withFakeYtDlp("[]", async () => {
-		const candidates = await resolveSearchCandidates("search text");
-		assert.deepEqual(candidates, []);
-	});
-	await withFakeYtDlp("[{}]", async () => {
-		const candidates = await resolveSearchCandidates("search text");
-		assert.deepEqual(candidates, []);
-	});
-});
-
 test("resolveSearchCandidates normalizes up to five candidates and uses ytsearchN", async () => {
 	const metadata = {
 		entries: [
@@ -165,23 +154,6 @@ test("resolveSearchCandidates normalizes up to five candidates and uses ytsearch
 	}
 });
 
-test("search with ytsearchN prefix limits results to N candidates", async () => {
-	const metadata = {
-		entries: [
-			{ id: "video-1", title: "First Result", uploader: "Artist", extractor_key: "Youtube" },
-			{ id: "video-2", title: "Second Result", uploader: "Artist", extractor_key: "Youtube" },
-			{ id: "video-3", title: "Third Result", uploader: "Artist", extractor_key: "Youtube" },
-		],
-	};
-	await withFakeYtDlp(JSON.stringify(metadata), async () => {
-		const candidates = await resolveSearchCandidates("ytsearch2:search text");
-		assert.deepEqual(candidates, [
-			{ id: "video-1", title: "First Result", author: "Artist", url: "https://www.youtube.com/watch?v=video-1" },
-			{ id: "video-2", title: "Second Result", author: "Artist", url: "https://www.youtube.com/watch?v=video-2" },
-		]);
-	});
-});
-
 test("resolveSearchCandidates bounds limits from three to five", async () => {
 	await withFakeYtDlp(JSON.stringify({ entries: [
 		{ id: "one", title: "One", extractor_key: "Youtube" },
@@ -200,6 +172,12 @@ test("resolveSearchCandidates rejects empty, malformed, and result-free searches
 	await assert.rejects(resolveSearchCandidates("   "), MediaRequestError);
 	await withFakeYtDlp("not json", async () => {
 		await assert.rejects(resolveSearchCandidates("query"), /invalid media information/);
+	});
+	await withFakeYtDlp("[]", async () => {
+		assert.deepEqual(await resolveSearchCandidates("query"), []);
+	});
+	await withFakeYtDlp("[{}]", async () => {
+		assert.deepEqual(await resolveSearchCandidates("query"), []);
 	});
 	await withFakeYtDlp(JSON.stringify({ entries: [null] }), async () => {
 		assert.deepEqual(await resolveSearchCandidates("query"), []);
