@@ -13,7 +13,7 @@ RUN npm test
 FROM node:22-bookworm-slim AS runtime
 
 ARG TARGETARCH
-ARG YT_DLP_VERSION=2025.12.08
+ARG YT_DLP_VERSION=latest
 ARG DENO_VERSION=2.5.6
 
 ENV NODE_ENV=production \
@@ -24,7 +24,7 @@ WORKDIR /app
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends ca-certificates curl ffmpeg python3 python3-venv unzip \
 	&& python3 -m venv /opt/yt-dlp \
-	&& /opt/yt-dlp/bin/pip install --no-cache-dir "yt-dlp==${YT_DLP_VERSION}" \
+	&& if [ "${YT_DLP_VERSION}" = "latest" ]; then /opt/yt-dlp/bin/pip install --no-cache-dir --upgrade "yt-dlp[default]"; else /opt/yt-dlp/bin/pip install --no-cache-dir --upgrade "yt-dlp[default]==${YT_DLP_VERSION}"; fi \
 	&& ln -s /opt/yt-dlp/bin/yt-dlp /usr/local/bin/yt-dlp \
 	&& case "${TARGETARCH}" in \
 		amd64) deno_arch=x86_64 ;; \

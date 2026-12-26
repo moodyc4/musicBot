@@ -72,12 +72,13 @@ test("playback yt-dlp arguments prefer audio-only and retain the compatible fall
 	const args = playbackYtDlpArgs("https://example.com/watch?v=audio-test");
 	const formatIndex = args.indexOf("--format");
 	assert.equal(args[formatIndex + 1], "bestaudio/best");
-	const formatSortIndex = args.indexOf("--format-sort");
-	assert.equal(args[formatSortIndex + 1], "acodec:opus");
 	assert.equal(args.includes("--no-playlist"), true);
 	assert.equal(args.at(-2), "--");
 	assert.equal(args.at(-1), "https://example.com/watch?v=audio-test");
 	assert.equal(args.includes("bestaudio*"), false);
+	assert.equal(args.includes("--format-sort"), false);
+	assert.equal(args.includes("--extractor-args"), false);
+	assert.equal(args.includes("--retries"), true);
 });
 
 test("invalid requests and malformed yt-dlp output return safe errors", async () => {
@@ -162,6 +163,23 @@ test("resolveSearchCandidates normalizes up to five candidates and uses ytsearch
 		else process.env.YTDLP_TEST_ARGS_PATH = previousArgsPath;
 		await rm(directory, { recursive: true, force: true });
 	}
+});
+
+test("search with ytsearchN prefix limits results to N candidates", async () => {
+	const metadata = {
+		entries: [
+			{ id: "video-1", title: "First Result", uploader: "Artist", extractor_key: "Youtube" },
+			{ id: "video-2", title: "Second Result", uploader: "Artist", extractor_key: "Youtube" },
+			{ id: "video-3", title: "Third Result", uploader: "Artist", extractor_key: "Youtube" },
+		],
+	};
+	await withFakeYtDlp(JSON.stringify(metadata), async () => {
+		const candidates = await resolveSearchCandidates("ytsearch2:search text");
+		assert.deepEqual(candidates, [
+			{ id: "video-1", title: "First Result", author: "Artist", url: "https://www.youtube.com/watch?v=video-1" },
+			{ id: "video-2", title: "Second Result", author: "Artist", url: "https://www.youtube.com/watch?v=video-2" },
+		]);
+	});
 });
 
 test("resolveSearchCandidates bounds limits from three to five", async () => {
