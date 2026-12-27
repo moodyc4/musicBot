@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AutoLeaveController, buildNowPlayingPayload, countHumanMembers } from "../dist/playback.js";
+import { AutoLeaveController, buildNowPlayingPayload, countHumanMembers, ytDlpPlaybackErrorMessage } from "../dist/playback.js";
 
 function wait(ms) {
 	return new Promise((resolve) => setTimeout(resolve, ms));
@@ -83,4 +83,18 @@ test("stale auto-leave timers do not disconnect a replaced session", async () =>
 	controller.update("guild", "old-voice", 0);
 	await wait(30);
 	assert.equal(disconnects, 0);
+});
+
+test("playback yt-dlp notifications describe access failures safely", () => {
+	const age = ytDlpPlaybackErrorMessage("Sign in to confirm your age https://example.com/secret");
+	assert.match(age, /age-restricted/);
+	assert.doesNotMatch(age, /https?:\/\//);
+
+	const bot = ytDlpPlaybackErrorMessage("Sign in to confirm you're not a bot");
+	assert.match(bot, /automated client/);
+
+	assert.equal(
+		ytDlpPlaybackErrorMessage("unexpected extractor error"),
+		"Playback failed; I’ll try the next queued track.",
+	);
 });

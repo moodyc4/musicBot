@@ -37,11 +37,12 @@ Queue removal targets pending tracks only (not the currently playing track). Rep
 - Linux environment
 - Node.js 22.12 or newer
 - Discord bot token
-- `yt-dlp`, `ffmpeg`, and the runtime required by the configured `yt-dlp` JavaScript runtime (Deno by default)
+- Latest stable `yt-dlp` and Deno releases are preferred; Deno is the default JavaScript runtime for `yt-dlp`.
+- `ffmpeg`
 
 ## Setup
 
-1. Install Node dependencies:
+1. Install the latest stable `yt-dlp` and Deno releases using their official installation methods, then install Node dependencies:
 
    ```sh
    npm install
@@ -74,7 +75,7 @@ For development, run `npm run dev`.
 
 ## Docker deployment (Debian)
 
-The production image uses Node.js 22 on Debian Bookworm, installs `yt-dlp`, Deno, and FFmpeg, runs the bot as an unprivileged user, and stores rotated logs in a named Docker volume. The image build runs `npm test`; the runtime image contains only production Node dependencies and compiled output.
+The production image uses Node.js 22 on Debian Bookworm and prioritizes the latest stable `yt-dlp` and Deno releases, along with FFmpeg. It runs the bot as an unprivileged user and stores rotated logs in a named Docker volume. The image build runs `npm test`; the runtime image contains only production Node dependencies and compiled output. Docker Compose passes `latest` for both `YT_DLP_VERSION` and `DENO_VERSION`; avoid pinning these build arguments unless a known compatibility issue requires it.
 
 1. Install Docker Engine and the Docker Compose plugin on the Debian server.
 2. Clone this project onto the server, then create `.env` from the example file. A Git clone is required for the update procedure below; a plain file copy cannot be updated with `git pull`.
@@ -90,7 +91,8 @@ The production image uses Node.js 22 on Debian Bookworm, installs `yt-dlp`, Deno
 3. Build and start the bot:
 
    ```sh
-   docker compose up -d --build
+   docker compose build --pull --no-cache
+   docker compose up -d
    ```
 
 4. Check startup output and follow logs:
@@ -104,10 +106,11 @@ To update an existing server deployment, run these commands from the project che
 
 ```sh
 git pull --ff-only
-docker compose up -d --build
+docker compose build --pull --no-cache
+docker compose up -d --force-recreate
 ```
 
-The first command fetches the latest source and Dockerfile from GitHub. The second rebuilds the image and recreates the bot container. Your server's `.env` and the persistent `bot-logs` volume are kept. Check the update with `docker compose ps` and `docker compose logs -f music-bot`.
+The first command fetches the latest source and Dockerfile from GitHub. The second refreshes the base image and rebuilds without cache so the latest stable `yt-dlp` and Deno releases are installed. The third recreates the bot container. Your server's `.env` and the persistent `bot-logs` volume are kept. Check the update with `docker compose ps` and `docker compose logs -f music-bot`.
 
 `docker compose pull` does not fetch source code or a Dockerfile; it only downloads a prebuilt container image. This deployment builds locally from the Git checkout, so use the update commands above. Stop it with `docker compose down`. The `unless-stopped` restart policy brings the bot back after a container or server restart. Log files persist in the `bot-logs` volume; remove that volume only if you also want to delete the logs.
 
@@ -121,7 +124,7 @@ Run the complete build and test suite with:
 npm test
 ```
 
-Tests cover command parsing, media resolution, queue behavior, bounded prefetching, now-playing payloads, queue panel behavior, and log rotation.
+Tests cover command parsing, media resolution, interactive search sessions, guild-isolated queue behavior, bounded prefetching, playback and automatic voice-channel leave, now-playing payloads, queue panel behavior, and log rotation. Discord command dispatch itself is not covered by a first-class integration test yet.
 
 ## Documentation
 

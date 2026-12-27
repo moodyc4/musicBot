@@ -14,7 +14,7 @@ FROM node:22-bookworm-slim AS runtime
 
 ARG TARGETARCH
 ARG YT_DLP_VERSION=latest
-ARG DENO_VERSION=2.5.6
+ARG DENO_VERSION=latest
 
 ENV NODE_ENV=production \
 	LOG_FILE=/app/logs/music-bot.log
@@ -31,7 +31,8 @@ RUN apt-get update \
 		arm64) deno_arch=aarch64 ;; \
 		*) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
 	esac \
-	&& curl -fsSL "https://github.com/denoland/deno/releases/download/v${DENO_VERSION}/deno-${deno_arch}-unknown-linux-gnu.zip" -o /tmp/deno.zip \
+	&& if [ "${DENO_VERSION}" = "latest" ]; then deno_url="https://github.com/denoland/deno/releases/latest/download/deno-${deno_arch}-unknown-linux-gnu.zip"; else deno_url="https://github.com/denoland/deno/releases/download/v${DENO_VERSION}/deno-${deno_arch}-unknown-linux-gnu.zip"; fi \
+	&& curl -fsSL "${deno_url}" -o /tmp/deno.zip \
 	&& unzip /tmp/deno.zip deno -d /usr/local/bin \
 	&& chmod 0755 /usr/local/bin/deno \
 	&& rm -f /tmp/deno.zip \

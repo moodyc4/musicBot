@@ -33,9 +33,9 @@ The bot listens for Discord message and interaction events. It resolves media th
 ### External dependencies
 
 - Discord API and Gateway
-- `yt-dlp` executable
+- Latest stable `yt-dlp` executable (preferred; keep the Docker build argument at `latest`)
 - `ffmpeg` executable
-- Optional JavaScript runtime for `yt-dlp` (Deno by default)
+- Latest stable Deno runtime for `yt-dlp` JavaScript support (preferred; keep the Docker build argument at `latest`; Deno is the configured default)
 - Optional cookies or browser-cookie configuration
 - Discord text-channel and voice-channel permissions
 
@@ -110,9 +110,9 @@ The bot listens for Discord message and interaction events. It resolves media th
 
 ### 4.8 Docker server deployment and operations
 
-- The documented server deployment uses a Git clone of the project and builds the image locally from the checkout using `docker compose up -d --build`.
-- Initial setup requires Docker Engine and the Docker Compose plugin, a server-side `.env` containing `DISCORD_TOKEN`, and the same build-and-start command.
-- To update an existing deployment, the operator runs `git pull --ff-only` from the project checkout, followed by `docker compose up -d --build`. This fetches the latest source and Dockerfile, rebuilds the image, and recreates the bot container.
+- The documented server deployment uses a Git clone of the project and builds the image locally from the checkout. The build prioritizes latest stable `yt-dlp` and Deno by keeping `YT_DLP_VERSION` and `DENO_VERSION` at `latest` and using `docker compose build --pull --no-cache` before starting the service.
+- Initial setup requires Docker Engine and the Docker Compose plugin, a server-side `.env` containing `DISCORD_TOKEN`, and the build/start commands documented below.
+- To update an existing deployment, the operator runs `git pull --ff-only`, `docker compose build --pull --no-cache`, and `docker compose up -d --force-recreate` from the project checkout. This fetches the latest source and Dockerfile, refreshes the base image, installs latest stable `yt-dlp` and Deno without reusing build cache, and recreates the bot container.
 - The `.env` file and named `bot-logs` volume are retained when the container is recreated. `docker compose ps` and `docker compose logs -f music-bot` are the documented status and log checks.
 - `docker compose pull` only downloads prebuilt images; it does not fetch repository source or a Dockerfile. The documented workflow builds from the Git checkout and does not rely on a prebuilt image registry or CI publishing workflow.
 - The service has an `unless-stopped` restart policy, publishes no inbound ports, and requires outbound connectivity to Discord and media providers, including UDP for Discord voice.
@@ -163,11 +163,12 @@ The bot listens for Discord message and interaction events. It resolves media th
 ### FR-6: Docker deployment operations
 
 - **FR-6.1:** The deployment procedure shall use a Git clone on the server so source and Dockerfile updates can be fetched with `git pull --ff-only`.
-- **FR-6.2:** Initial deployment shall build and start the service with `docker compose up -d --build`.
-- **FR-6.3:** Updating an existing deployment shall run `git pull --ff-only` followed by `docker compose up -d --build` from the project checkout, rebuilding from the updated source and Dockerfile.
+- **FR-6.2:** Initial deployment shall build the service with `docker compose build --pull --no-cache` and start it with `docker compose up -d`.
+- **FR-6.3:** Updating an existing deployment shall run `git pull --ff-only`, `docker compose build --pull --no-cache`, and `docker compose up -d --force-recreate` from the project checkout.
 - **FR-6.4:** Container recreation shall retain the server's `.env` file and the persistent `bot-logs` volume.
 - **FR-6.5:** Operators shall be able to check service status and follow application logs using `docker compose ps` and `docker compose logs -f music-bot`.
 - **FR-6.6:** Documentation shall distinguish fetching source from pulling a prebuilt image: `docker compose pull` does not fetch source code or a Dockerfile.
+- **FR-6.7:** Docker builds shall prioritize latest stable `yt-dlp` and Deno by keeping `YT_DLP_VERSION` and `DENO_VERSION` set to `latest`; documented release builds shall disable cache to avoid retaining older installed versions.
 
 ## 6. Non-Functional Requirements
 
@@ -230,8 +231,8 @@ The bot listens for Discord message and interaction events. It resolves media th
 
 **As a** bot operator, **I want** to update the server from its Git checkout and rebuild the container, **so that** the deployment uses the latest project source without losing configuration or persisted logs.
 
-- Initial setup clones the repository, configures `.env`, and runs `docker compose up -d --build`.
-- An update runs `git pull --ff-only` and then `docker compose up -d --build` from the checkout.
+- Initial setup clones the repository, configures `.env`, builds with `docker compose build --pull --no-cache`, and starts with `docker compose up -d`.
+- An update runs `git pull --ff-only`, `docker compose build --pull --no-cache`, and `docker compose up -d --force-recreate` from the checkout to install current stable `yt-dlp` and Deno releases.
 - The update rebuilds from the fetched source and Dockerfile, while `.env` and the `bot-logs` volume remain available.
 - The operator can verify the service with `docker compose ps` and inspect logs with `docker compose logs -f music-bot`.
 - The procedure does not instruct operators to use `docker compose pull` to fetch source; no prebuilt image publishing or CI workflow is specified.
